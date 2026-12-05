@@ -35,7 +35,7 @@ function worldUnis() {
 
 // ---- official welcome post: auto-posted whenever a NEW university joins ----
 const WELCOME_CAPTION = 'Welcome to UniMoment! This is your campus corner of the internet — snap what is happening, add filters or text, and share it with your uni. Posts vanish after 24 hours, so post it before it ghosts you.';
-const WELCOME_TTL_HOURS = 24 * 7; // welcome stays a week so late joiners still see it
+const WELCOME_TTL_HOURS = 24; // same rule as every post — vanish after 24h, auto-reposts next day
 let welcomeAssets = null;
 
 async function ensureWelcomeAssets() {
@@ -68,9 +68,17 @@ async function ensureWelcomeAssets() {
 
 async function postWelcomeToUniversity(uniId) {
   try {
-    const assets = await ensureWelcomeAssets();
     const author = db.prepare("SELECT id FROM users WHERE username = 'unimoment'").get();
     if (!author) return;
+    // authoritative check right before insert — prevents duplicates from concurrent triggers
+    const live = db.prepare(`SELECT id FROM posts WHERE author_id = ? AND university_id = ?
+      AND expires_at > datetime('now') ORDER BY id DESC LIMIT 1`).get(author.id, uniId);
+    if (live) return;
+    const assets = await ensureWelcomeAssets();
+    // re-check after the async gap (another caller may have inserted meanwhile)
+    const again = db.prepare(`SELECT id FROM posts WHERE author_id = ? AND university_id = ?
+      AND expires_at > datetime('now') LIMIT 1`).get(author.id, uniId);
+    if (again) return;
     const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const img = path.join(UPLOAD_DIR, `welcome-${stamp}.jpg`);
     const th = path.join(UPLOAD_DIR, `welcome-${stamp}-t.jpg`);
@@ -618,10 +626,18 @@ async function ensureWelcomePosts() {
   if (!author) return;
   const unis = db.prepare('SELECT id FROM universities').all();
   for (const u of unis) {
-    const live = db.prepare(`SELECT 1 FROM posts WHERE author_id = ? AND university_id = ?
-      AND expires_at > datetime('now') LIMIT 1`).get(author.id, u.id);
-    if (!live) await postWelcomeToUniversity(u.id);
+    // keep exactly ONE live welcome per campus — remove older duplicates
+    const dupes = db.prepare(`SELECT id, image_path, thumbnail_path FROM posts WHERE author_id = ? AND university_id = ?
+      AND expires_at > datetime('now') ORDER BY id DESC`).all(author.id, u.id);
+    for (const d of dupes.slice(1)) {
+      for (const f of [d.image_path, d.thumbnail_path]) { if (f) { try { fs.unlinkSync(f); } catch {} } }
+      db.prepare('DELETE FROM posts WHERE id = ?').run(d.id);
+    }
+    if (dupes.length === 0) await postWelcomeToUniversity(u.id);
   }
+  // any welcome post lingering beyond 24h gets capped (e.g. legacy 7-day ones)
+  db.prepare(`UPDATE posts SET expires_at = datetime('now', '+24 hours')
+    WHERE author_id = ? AND expires_at > datetime('now', '+24 hours')`).run(author.id);
 }
 
 // periodic cleanup every 10 min

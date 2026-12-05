@@ -7,25 +7,42 @@ export default function CameraPage() {
   const [error, setError] = useState('');
   const nav = useNavigate();
 
+  const attach = useCallback((s: MediaStream) => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.srcObject = s;
+    v.muted = true;          // property, not just attribute — required for autoplay on iOS
+    v.playsInline = true;
+    v.play().catch(() => {
+      // some browsers need a user gesture — retry once on next tap via loadedmetadata fallback
+      v.play().catch(() => {});
+    });
+  }, []);
+
   const start = useCallback(async () => {
     setError('');
-    try {
-      const s = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' }, audio: false,
-      });
-      setStream(s);
-      if (videoRef.current) {
-        videoRef.current.srcObject = s;
-        videoRef.current.play();
-      }
-    } catch {
-      setError('Camera unavailable — allow camera permission, or use a phone browser.');
+    const constraints = [
+      { video: { facingMode: { ideal: 'environment' } }, audio: false },
+      { video: true, audio: false }, // fallback: any camera
+    ];
+    for (const c of constraints) {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia(c);
+        setStream(s);
+        // video element may not be mounted yet — attach on next tick too
+        setTimeout(() => attach(s), 0);
+        return;
+      } catch { /* try next constraint */ }
     }
-  }, []);
+    setError('Camera unavailable — allow camera permission in your browser settings, then try again.');
+  }, [attach]);
 
   function snap() {
     const v = videoRef.current;
-    if (!v || !v.videoWidth) return;
+    if (!v || !v.videoWidth) {
+      setError('Camera not ready yet — wait a second and try again.');
+      return;
+    }
     const canvas = document.createElement('canvas');
     canvas.width = v.videoWidth; canvas.height = v.videoHeight;
     canvas.getContext('2d')!.drawImage(v, 0, 0);
@@ -43,7 +60,7 @@ export default function CameraPage() {
     <div className="camera-page">
       {!stream ? (
         <div className="center col">
-          <h2>📸 Campus camera</h2>
+          <h2>📸 UniMoment camera</h2>
           <p className="muted">Snap what's happening around you.</p>
           {error && <div className="error">{error}</div>}
           <button className="primary big" onClick={start}>Open camera</button>
@@ -51,7 +68,7 @@ export default function CameraPage() {
         </div>
       ) : (
         <>
-          <video ref={videoRef} playsInline muted className="cam-video" />
+          <video ref={videoRef} autoPlay playsInline muted className="cam-video" />
           <div className="cam-controls">
             <button className="ghost" onClick={() => { stop(); nav('/'); }}>✕</button>
             <button className="shutter" onClick={snap} aria-label="Take photo" />
