@@ -108,6 +108,10 @@ CREATE TABLE IF NOT EXISTS reports (
 CREATE INDEX IF NOT EXISTS idx_reports_post ON reports(post_id);
 `);
 
+// add country column for worldwide universities (older DBs won't have it)
+try { db.exec("ALTER TABLE universities ADD COLUMN country TEXT DEFAULT ''"); } catch {}
+db.exec("UPDATE universities SET country = 'Pakistan' WHERE country = ''");
+
 // Seed universities if empty
 const uniCount = db.prepare('SELECT COUNT(*) AS c FROM universities').get().c;
 if (uniCount === 0) {

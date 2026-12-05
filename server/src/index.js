@@ -23,6 +23,26 @@ app.use('/uploads', express.static(UPLOAD_DIR, {
 }));
 app.use(express.static(DIST));
 
+// ---------- worldwide university dataset (lazy-loaded ~10k entries) ----------
+let WORLD_UNIS = null;
+function worldUnis() {
+  if (!WORLD_UNIS) {
+    const file = path.join(__dirname, '..', 'universities_world.json');
+    WORLD_UNIS = JSON.parse(fs.readFileSync(file, 'utf8'));
+  }
+  return WORLD_UNIS;
+}
+
+// find existing university row or create one (dedupes on name+country)
+function findOrCreateUniversity(name, country) {
+  name = name.trim(); country = (country || '').trim();
+  let row = db.prepare('SELECT id FROM universities WHERE name = ? AND country = ?').get(name, country);
+  if (!row) row = db.prepare("SELECT id FROM universities WHERE name = ? AND country = ''").get(name);
+  if (row) return row.id;
+  const info = db.prepare('INSERT INTO universities (name, city, country) VALUES (?, ?, ?)').run(name, '', country);
+  return info.lastInsertRowid;
+}
+
 // ---------- helpers ----------
 function auth(req, res, next) {
   const header = req.headers.authorization || '';
@@ -51,32 +71,39 @@ function postRow(r, meId) {
     createdAt: r.created_at,
     expiresAt: r.expires_at,
     author: { id: r.author_id, username: r.username, displayName: r.display_name },
-    university: { id: r.university_id, name: r.university_name },
+    university: { id: r.university_id, name: r.university_name, country: r.university_country || '' },
   };
 }
 
 const POST_SELECT = `
-  SELECT p.*, u.username, u.display_name, un.name AS university_name
+  SELECT p.*, u.username, u.display_name, un.name AS university_name, un.country AS university_country
   FROM posts p
   JOIN users u ON u.id = p.author_id
   JOIN universities un ON un.id = p.university_id`;
 
 // ---------- auth ----------
 app.post('/api/auth/signup', (req, res) => {
-  const { username, displayName, password, universityId } = req.body || {};
+  const { username, displayName, password, universityId, uniName, uniCountry } = req.body || {};
   if (!username || !displayName || !password) return res.status(400).json({ error: 'All fields are required.' });
   if (username.length < 3 || password.length < 6) return res.status(400).json({ error: 'Username ≥3 chars, password ≥6 chars.' });
-  const uni = db.prepare('SELECT id FROM universities WHERE id = ?').get(universityId);
-  if (!uni) return res.status(400).json({ error: 'Pick your university.' });
+
+  // resolve university: explicit id (legacy) or name+country (worldwide search)
+  let uniId = null;
+  if (universityId) {
+    const uni = db.prepare('SELECT id FROM universities WHERE id = ?').get(universityId);
+    if (uni) uniId = uni.id;
+  }
+  if (!uniId && uniName) uniId = findOrCreateUniversity(uniName, uniCountry);
+  if (!uniId) return res.status(400).json({ error: 'Pick your university.' });
   const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
   if (exists) return res.status(409).json({ error: 'Username already taken.' });
 
   const hash = bcrypt.hashSync(password, 10);
   const info = db.prepare(
     'INSERT INTO users (username, display_name, password_hash, university_id) VALUES (?, ?, ?, ?)'
-  ).run(username, displayName, hash, uni.id);
+  ).run(username, displayName, hash, uniId);
 
-  const user = { id: info.lastInsertRowid, username, displayName, universityId: uni.id };
+  const user = { id: info.lastInsertRowid, username, displayName, universityId: uniId };
   res.status(201).json({ token: jwt.sign(user, JWT_SECRET, { expiresIn: '30d' }), user });
 });
 
@@ -91,17 +118,52 @@ app.post('/api/auth/login', (req, res) => {
 
 app.get('/api/me', auth, (req, res) => {
   const row = db.prepare(`
-    SELECT u.id, u.username, u.display_name, u.university_id, un.name AS university_name
+    SELECT u.id, u.username, u.display_name, u.university_id, un.name AS university_name, un.country AS university_country
     FROM users u JOIN universities un ON un.id = u.university_id WHERE u.id = ?`).get(req.user.id);
   res.json({ user: row ? {
     id: row.id, username: row.username, displayName: row.display_name,
-    universityId: row.university_id, universityName: row.university_name,
+    universityId: row.university_id, universityName: row.university_name, universityCountry: row.university_country,
   } : null });
 });
 
 // ---------- universities ----------
 app.get('/api/universities', (req, res) => {
-  res.json(db.prepare('SELECT id, name, city FROM universities ORDER BY name').all());
+  res.json(db.prepare('SELECT id, name, city, country FROM universities ORDER BY name').all());
+});
+
+// worldwide university autocomplete — searches the 10k dataset + local unis
+app.get('/api/university-search', (req, res) => {
+  const q = (req.query.q || '').trim().toLowerCase();
+  if (q.length < 2) return res.json({ results: [] });
+
+  const scored = [];
+  const seen = new Set();
+  const add = (name, country) => {
+    const key = name.toLowerCase() + '|' + (country || '').toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    scored.push({ name, country: country || '' });
+  };
+
+  // local universities already on CampusSnap (in use = own feed)
+  for (const u of db.prepare('SELECT name, country FROM universities').all()) {
+    const n = u.name.toLowerCase();
+    if (n.includes(q)) add(u.name, u.country);
+  }
+  // worldwide dataset — rank: name starts with > name includes > country includes
+  for (const u of worldUnis()) {
+    const n = u.n.toLowerCase(), c = (u.c || '').toLowerCase();
+    if (n.startsWith(q)) add(u.n, u.c);
+    else if (n.includes(q) || c.includes(q)) add(u.n, u.c);
+  }
+
+  // rank: exact/prefix matches first, alphabetical within
+  scored.sort((a, b) => {
+    const an = a.name.toLowerCase(), bn = b.name.toLowerCase();
+    const ap = an.startsWith(q) ? 0 : 1, bp = bn.startsWith(q) ? 0 : 1;
+    return ap - bp || an.localeCompare(bn);
+  });
+  res.json({ results: scored.slice(0, 10) });
 });
 
 // ---------- image pipeline: buffer -> resized JPEG (+ thumbnail for posts) ----------
@@ -333,10 +395,10 @@ app.get('/api/search', auth, (req, res) => {
 
 app.get('/api/users/:id', auth, (req, res) => {
   const row = db.prepare(`
-    SELECT u.id, u.username, u.display_name, u.university_id, un.name AS university_name
+    SELECT u.id, u.username, u.display_name, u.university_id, un.name AS university_name, un.country AS university_country
     FROM users u JOIN universities un ON un.id = u.university_id WHERE u.id = ?`).get(req.params.id);
   if (!row) return res.status(404).json({ error: 'User not found.' });
-  res.json({ user: { id: row.id, username: row.username, displayName: row.display_name, universityId: row.university_id, universityName: row.university_name } });
+  res.json({ user: { id: row.id, username: row.username, displayName: row.display_name, universityId: row.university_id, universityName: row.university_name, universityCountry: row.university_country } });
 });
 
 app.get('/api/users/:id/posts', auth, (req, res) => {

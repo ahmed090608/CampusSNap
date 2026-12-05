@@ -19,7 +19,8 @@ export default function ProfilePage() {
   useEffect(() => {
     const uid = isMe ? user!.id : +id!;
     if (isMe) {
-      setProfile({ displayName: user!.displayName, username: user!.username, universityName: user!.universityName });
+      setProfile({ displayName: user!.displayName, username: user!.username,
+        universityName: user!.universityName, universityCountry: user!.universityCountry });
       setName(user!.displayName);
     } else {
       api.user(uid).then(r => { setProfile(r.user); setName(r.user.displayName); }).catch(() => nav('/'));
@@ -62,18 +63,27 @@ export default function ProfilePage() {
           ) : (
             <>
               <h3>{profile.displayName}</h3>
-              <div className="muted small">@{profile.username} · {profile.universityName}</div>
+              <div className="muted small">@{profile.username} · {profile.universityName}{profile.universityCountry ? `, ${profile.universityCountry}` : ''}</div>
             </>
           )}
         </div>
         {!isMe && <button className="primary" onClick={message}>Message</button>}
-        {isMe && (
-          <span className="row">
-            {!editing && <button className="ghost" onClick={() => setEditing(true)}>Edit name</button>}
-            <button className="ghost" onClick={() => { localStorage.removeItem('cs_token'); setUser(null); nav('/auth'); }}>Log out</button>
-          </span>
-        )}
+        {isMe && !editing && <button className="ghost" onClick={() => setEditing(true)}>Edit name</button>}
       </div>
+
+      {isMe && (
+        <div className="account-card">
+          <div>
+            <b>Account</b>
+            <div className="muted small">Signed in as @{profile.username}</div>
+          </div>
+          <button className="ghost danger-btn" onClick={() => {
+            localStorage.removeItem('cs_token');
+            setUser(null);
+            nav('/auth');
+          }}>Log out</button>
+        </div>
+      )}
 
       <h3 className="section">Posts ({posts.length})</h3>
       {posts.length === 0 && <p className="muted">No posts yet — they vanish after 24h!</p>}

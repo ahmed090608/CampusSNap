@@ -1,10 +1,11 @@
 const BASE = '';
 
-export interface University { id: number; name: string; city: string }
+export interface University { id: number; name: string; city: string; country?: string }
 export interface User {
   id: number; username: string; displayName: string;
-  universityId: number; universityName?: string;
+  universityId: number; universityName?: string; universityCountry?: string;
 }
+export interface UniSuggestion { name: string; country: string }
 export interface Post {
   id: number; imageUrl: string; thumbnailUrl: string | null; caption: string;
   filter: string; textOverlay: string;
@@ -57,7 +58,9 @@ export interface Notification {
 
 export const api = {
   universities: () => req<University[]>('/api/universities'),
-  signup: (b: { username: string; displayName: string; password: string; universityId: number }) =>
+  uniSearch: (q: string) =>
+    req<{ results: UniSuggestion[] }>(`/api/university-search?q=${encodeURIComponent(q)}`),
+  signup: (b: { username: string; displayName: string; password: string; universityId?: number; uniName?: string; uniCountry?: string }) =>
     req<{ token: string; user: User }>('/api/auth/signup', { method: 'POST', body: JSON.stringify(b) }),
   login: (b: { username: string; password: string }) =>
     req<{ token: string; user: User }>('/api/auth/login', { method: 'POST', body: JSON.stringify(b) }),
@@ -82,7 +85,7 @@ export const api = {
   addComment: (id: number, text: string) =>
     req<{ comment: Comment }>(`/api/posts/${id}/comments`, { method: 'POST', body: JSON.stringify({ text }) }),
   search: (q: string) => req<{ people: { id: number; username: string; displayName: string; universityName: string }[]; posts: Post[] }>(`/api/search?q=${encodeURIComponent(q)}`),
-  user: (id: number) => req<{ user: { id: number; username: string; displayName: string; universityId: number; universityName: string } }>(`/api/users/${id}`),
+  user: (id: number) => req<{ user: { id: number; username: string; displayName: string; universityId: number; universityName: string; universityCountry?: string } }>(`/api/users/${id}`),
   userPosts: (id: number) => req<{ posts: Post[] }>(`/api/users/${id}/posts`),
   updateMe: (displayName: string) => req<{ ok: boolean; displayName: string }>('/api/me', { method: 'PATCH', body: JSON.stringify({ displayName }) }),
   chats: () => req<{ chats: ChatSummary[] }>('/api/chats'),
