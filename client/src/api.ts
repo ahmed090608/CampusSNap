@@ -11,6 +11,7 @@ export interface Post {
   filter: string; textOverlay: string;
   overlayStyle: { x?: number; y?: number; sizePct?: number; color?: string };
   createdAt: string; expiresAt: string;
+  mediaType: 'image' | 'video';
   likeCount: number; likedByMe: boolean;
   author: { id: number; username: string; displayName: string };
   university: { id: number; name: string };
@@ -67,9 +68,9 @@ export const api = {
   me: () => req<{ user: User | null }>('/api/me'),
   feed: (scope: 'own' | 'other' | 'all', offset = 0, limit = 30) =>
     req<{ posts: Post[]; scope: string }>(`/api/feed?scope=${scope}&limit=${limit}&offset=${offset}`),
-  createPost: (image: Blob, fields: Record<string, string>) => {
+  createPost: (image: Blob, fields: Record<string, string>, filename = 'photo.jpg') => {
     const fd = new FormData();
-    fd.append('image', image, 'photo.jpg');
+    fd.append('image', image, filename);
     for (const k in fields) fd.append(k, fields[k]);
     return req<{ post: Post }>('/api/posts', { method: 'POST', body: fd });
   },

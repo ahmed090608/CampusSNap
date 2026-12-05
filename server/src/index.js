@@ -124,6 +124,7 @@ function postRow(r, meId) {
     id: r.id,
     imageUrl: `/uploads/${path.basename(r.image_path)}`,
     thumbnailUrl: r.thumbnail_path ? `/uploads/${path.basename(r.thumbnail_path)}` : null,
+    mediaType: r.media_type || 'image',
     likeCount, likedByMe,
     caption: r.caption,
     filter: r.filter,
@@ -233,12 +234,16 @@ app.get('/api/university-search', (req, res) => {
 });
 
 // ---------- image pipeline: buffer -> resized JPEG (+ thumbnail for posts) ----------
+const VIDEO_MIME = /^video\/(mp4|webm|quicktime|x-m4v)/;
+const VIDEO_EXT = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov', 'video/x-m4v': '.mp4' };
+
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 },
+  limits: { fileSize: 60 * 1024 * 1024 }, // 60MB — videos need headroom
   fileFilter: (req, file, cb) => {
-    const ok = /\.(jpg|jpeg|png|webp)$/i.test(file.originalname) || /^image\//.test(file.mimetype);
-    cb(ok ? null : new Error('Only JPG/PNG/WEBP images.'), ok);
+    const isImg = /\.(jpg|jpeg|png|webp)$/i.test(file.originalname) || /^image\//.test(file.mimetype);
+    const isVid = VIDEO_MIME.test(file.mimetype) || /\.(mp4|webm|mov|m4v)$/i.test(file.originalname);
+    cb(isImg || isVid ? null : new Error('Only JPG/PNG/WEBP images or MP4/WEBM videos.'), isImg || isVid);
   },
 });
 
@@ -269,17 +274,32 @@ function expireOldPosts() {
   return olds.length;
 }
 
+function saveVideo(buffer, mimetype) {
+  const ext = VIDEO_EXT[mimetype] || '.mp4';
+  const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+  const p = path.join(UPLOAD_DIR, name);
+  fs.writeFileSync(p, buffer);
+  return p;
+}
+
 app.post('/api/posts', auth, upload.single('image'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'Image is required.' });
-  let saved;
-  try {
-    saved = await saveImage(req.file.buffer, { thumb: true });
-  } catch {
-    return res.status(400).json({ error: 'Could not process that image.' });
+  if (!req.file) return res.status(400).json({ error: 'Media is required.' });
+  const isVideo = VIDEO_MIME.test(req.file.mimetype);
+  let imagePath, thumbPath = '', mediaType = 'image';
+  if (isVideo) {
+    imagePath = saveVideo(req.file.buffer, req.file.mimetype);
+    mediaType = 'video';
+  } else {
+    try {
+      const saved = await saveImage(req.file.buffer, { thumb: true });
+      imagePath = saved.path; thumbPath = saved.thumbPath;
+    } catch {
+      return res.status(400).json({ error: 'Could not process that image.' });
+    }
   }
   const caption = (req.body.caption || '').slice(0, 500);
   const filter = ['none', 'bw', 'warm', 'cool', 'vivid', 'fade'].includes(req.body.filter) ? req.body.filter : 'none';
-  const textOverlay = (req.body.textOverlay || '').slice(0, 200);
+  const textOverlay = isVideo ? '' : (req.body.textOverlay || '').slice(0, 200);
   let overlayStyle = {};
   try { overlayStyle = JSON.parse(req.body.overlayStyle || '{}'); } catch {}
 
@@ -288,9 +308,9 @@ app.post('/api/posts', auth, upload.single('image'), async (req, res) => {
 
   const me = db.prepare('SELECT university_id FROM users WHERE id = ?').get(req.user.id);
   const info = db.prepare(`
-    INSERT INTO posts (author_id, university_id, image_path, thumbnail_path, caption, filter, text_overlay, overlay_style, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    req.user.id, me.university_id, saved.path, saved.thumbPath, caption, filter, textOverlay,
+    INSERT INTO posts (author_id, university_id, image_path, thumbnail_path, media_type, caption, filter, text_overlay, overlay_style, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    req.user.id, me.university_id, imagePath, thumbPath, mediaType, caption, filter, textOverlay,
     JSON.stringify(overlayStyle), expires);
 
   // notify everyone else at the same university: "X posted on your campus"
@@ -561,9 +581,11 @@ app.post('/api/chats/:id/messages', auth, upload.single('image'), async (req, re
   let imagePath = '';
   if (req.file) {
     try {
-      imagePath = (await saveImage(req.file.buffer, { maxDim: 1400, quality: 80 })).path;
+      imagePath = VIDEO_MIME.test(req.file.mimetype)
+        ? saveVideo(req.file.buffer, req.file.mimetype)
+        : (await saveImage(req.file.buffer, { maxDim: 1400, quality: 80 })).path;
     } catch {
-      return res.status(400).json({ error: 'Could not process that image.' });
+      return res.status(400).json({ error: 'Could not process that file.' });
     }
   }
   if (!text && !imagePath) return res.status(400).json({ error: 'Message cannot be empty.' });

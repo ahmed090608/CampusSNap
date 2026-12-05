@@ -42,7 +42,7 @@ export default function ChatPage() {
     const f = e.target.files?.[0];
     e.target.value = '';
     if (!f) return;
-    if (!f.type.startsWith('image/')) { toast('Pick an image file', 'error'); return; }
+    if (!f.type.startsWith('image/') && !f.type.startsWith('video/')) { toast('Pick an image or video', 'error'); return; }
     if (photoPreview) URL.revokeObjectURL(photoPreview);
     setPhoto(f);
     setPhotoPreview(URL.createObjectURL(f));
@@ -79,7 +79,11 @@ export default function ChatPage() {
         {messages.map(m => (
           <div key={m.id} className={m.mine ? 'bubble mine' : 'bubble'}>
             {!m.mine && <div className="bubble-sender">{m.sender.displayName}</div>}
-            {m.imageUrl && <img src={m.imageUrl} alt="" loading="lazy" />}
+            {m.imageUrl && (m.imageUrl.match(/\.(mp4|webm|mov)$/) ? (
+              <video src={m.imageUrl} controls playsInline preload="metadata" style={{ maxWidth: 240, borderRadius: 12, display: 'block', marginBottom: 4 }} />
+            ) : (
+              <img src={m.imageUrl} alt="" loading="lazy" />
+            ))}
             {m.text}
           </div>
         ))}
@@ -87,12 +91,16 @@ export default function ChatPage() {
       </div>
       {photoPreview && (
         <div className="comment-box" style={{ borderTop: 'none' }}>
-          <img src={photoPreview} alt="preview" className="photo-preview" />
+          {photoPreview.match(/\.(mp4|webm|mov|data:video)/) || (photo && photo.type.startsWith('video')) ? (
+            <video src={photoPreview} controls playsInline className="photo-preview" style={{ maxWidth: 200 }} />
+          ) : (
+            <img src={photoPreview} alt="preview" className="photo-preview" />
+          )}
           <button className="ghost small-btn" onClick={() => { URL.revokeObjectURL(photoPreview); setPhoto(null); setPhotoPreview(''); }}>✕</button>
         </div>
       )}
       <form className="comment-box" onSubmit={send}>
-        <input type="file" accept="image/*" ref={fileRef} hidden onChange={pickPhoto} />
+        <input type="file" accept="image/*,video/*" ref={fileRef} hidden onChange={pickPhoto} />
         <button type="button" className="attach-btn" onClick={() => fileRef.current?.click()} aria-label="Send photo">📎</button>
         <input placeholder={photo ? 'Add a caption (optional)…' : 'Message…'} value={text}
           onChange={e => setText(e.target.value)} maxLength={1000} />

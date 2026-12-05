@@ -78,7 +78,7 @@ export default function PostPage() {
 
       <div className="post-full">
         <div className="post-img-wrap">
-          <PostImage post={post} className="post-img" />
+          <PostImage post={post} className="post-img" controls />
           <PostMenu post={post} isOwner={isOwner} onDeleted={() => nav('/')} onEdit={startEdit} />
         </div>
         <div className="post-meta">
@@ -92,6 +92,8 @@ export default function PostPage() {
             <form className="edit-form" onSubmit={saveEdit}>
               <textarea placeholder="Caption…" value={form.caption} maxLength={500}
                 onChange={e => setForm(f => ({ ...f, caption: e.target.value }))} />
+              {post.mediaType !== 'video' && (
+                <>
               <input placeholder="Text on photo…" value={form.textOverlay} maxLength={100}
                 onChange={e => setForm(f => ({ ...f, textOverlay: e.target.value }))} />
               <div className="filters">
@@ -100,6 +102,8 @@ export default function PostPage() {
                     onClick={() => setForm(x => ({ ...x, filter: f }))}>{f}</button>
                 ))}
               </div>
+                </>
+              )}
               <div className="row end">
                 <button type="button" className="ghost small-btn" onClick={cancelEdit}>Cancel</button>
                 <button className="primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>

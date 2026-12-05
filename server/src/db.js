@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS posts (
   university_id INTEGER NOT NULL REFERENCES universities(id),
   image_path TEXT NOT NULL,
   thumbnail_path TEXT DEFAULT '',
+  media_type TEXT NOT NULL DEFAULT 'image',
   caption TEXT DEFAULT '',
   filter TEXT DEFAULT 'none',
   text_overlay TEXT DEFAULT '',
@@ -108,7 +109,8 @@ CREATE TABLE IF NOT EXISTS reports (
 CREATE INDEX IF NOT EXISTS idx_reports_post ON reports(post_id);
 `);
 
-// add country column for worldwide universities (older DBs won't have it)
+// add columns for older DBs
+try { db.exec("ALTER TABLE posts ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'"); } catch {}
 try { db.exec("ALTER TABLE universities ADD COLUMN country TEXT DEFAULT ''"); } catch {}
 db.exec("UPDATE universities SET country = 'Pakistan' WHERE country = ''");
 

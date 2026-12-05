@@ -157,6 +157,15 @@ a { color: inherit; }
 .shutter { width: 70px; height: 70px; border-radius: 50%; background: #fff; border: 4px solid var(--accent);
   box-shadow: 0 0 0 6px rgba(255,255,255,.15); transition: transform .1s; }
 .shutter:active { transform: scale(.92); }
+.cam-btns { display: flex; gap: 18px; align-items: center; }
+.rec-btn { width: 52px; height: 52px; border-radius: 50%; background: rgba(255,255,255,.15);
+  border: 2px solid rgba(255,255,255,.6); font-size: 22px; display: flex; align-items: center; justify-content: center; }
+.rec-btn.active { background: var(--danger); border-color: #fff; animation: recPulse 1s infinite; }
+@keyframes recPulse { 50% { box-shadow: 0 0 0 8px rgba(251,113,133,.25); } }
+.rec-badge { position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+  background: rgba(0,0,0,.65); color: #fff; font-weight: 700; font-size: 14px;
+  padding: 7px 16px; border-radius: 999px; letter-spacing: .05em; }
+.camera-page { position: relative; }
 
 /* ---------- editor ---------- */
 .editor { min-height: 100vh; display: flex; flex-direction: column; background: #000; }

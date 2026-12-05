@@ -16,8 +16,11 @@ interface Overlay { text: string; x: number; y: number; sizePct: number; color: 
 
 export default function EditorPage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const [photoUrl, setPhotoUrl] = useState('');
+  const [mediaUrl, setMediaUrl] = useState('');
+  const [isVideo, setIsVideo] = useState(false);
+  const [videoType, setVideoType] = useState('video/webm');
   const [filter, setFilter] = useState('none');
   const [overlay, setOverlay] = useState<Overlay>({ text: '', x: 50, y: 80, sizePct: 8, color: '#ffffff' });
   const [caption, setCaption] = useState('');
@@ -26,12 +29,18 @@ export default function EditorPage() {
   const nav = useNavigate();
 
   useEffect(() => {
-    const url = sessionStorage.getItem('cs_photo');
+    const vurl = sessionStorage.getItem('cs_video');
+    const purl = sessionStorage.getItem('cs_photo');
+    const url = vurl || purl;
     if (!url) { nav('/camera'); return; }
-    setPhotoUrl(url);
-    const img = new Image();
-    img.onload = () => { imgRef.current = img; draw(); };
-    img.src = url;
+    setIsVideo(!!vurl);
+    setVideoType(sessionStorage.getItem('cs_video_type') || 'video/webm');
+    setMediaUrl(url);
+    if (!vurl) {
+      const img = new Image();
+      img.onload = () => { imgRef.current = img; draw(); };
+      img.src = url;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -59,27 +68,36 @@ export default function EditorPage() {
   useEffect(draw, [filter, overlay]);
 
   async function post() {
-    if (!photoUrl || busy) return;
+    if (!mediaUrl || busy) return;
     setBusy(true); setError('');
     try {
-      // upload the RAW photo — filter + text are metadata, rendered client-side
-      const blob = await (await fetch(photoUrl)).blob();
+      // upload the RAW media — filter + text are metadata, rendered client-side
+      const blob = await (await fetch(mediaUrl)).blob();
+      const ext = isVideo ? (videoType.includes('mp4') ? 'mp4' : 'webm') : 'jpg';
       await api.createPost(blob, {
         caption,
-        filter,
-        textOverlay: overlay.text,
-        overlayStyle: JSON.stringify({ x: overlay.x, y: overlay.y, sizePct: overlay.sizePct, color: overlay.color }),
-      });
+        filter: isVideo ? 'none' : filter,
+        textOverlay: isVideo ? '' : overlay.text,
+        overlayStyle: isVideo ? '{}' : JSON.stringify({ x: overlay.x, y: overlay.y, sizePct: overlay.sizePct, color: overlay.color }),
+      }, isVideo ? `video.${ext}` : 'photo.jpg');
       sessionStorage.removeItem('cs_photo');
+      sessionStorage.removeItem('cs_video');
       nav('/');
     } catch (e: any) { setError(e.message); setBusy(false); }
   }
 
   return (
     <div className="editor">
-      <canvas ref={canvasRef} className="editor-canvas" />
+      {isVideo ? (
+        <video ref={videoRef} src={mediaUrl} controls playsInline className="editor-canvas" style={{ objectFit: 'contain' }} />
+      ) : (
+        <canvas ref={canvasRef} className="editor-canvas" />
+      )}
       <div className="panel">
-        <input className="caption" placeholder="Add a caption…" value={caption} onChange={e => setCaption(e.target.value)} maxLength={500} />
+        <input className="caption" placeholder={isVideo ? 'Add a caption…' : 'Add a caption…'} value={caption} onChange={e => setCaption(e.target.value)} maxLength={500} />
+        {isVideo && <p className="muted small">🎥 Video post — filters and text overlays are photo-only.</p>}
+        {!isVideo && (
+          <>
         <input className="overlay-text" placeholder="Text on photo (optional)" value={overlay.text}
           onChange={e => setOverlay(o => ({ ...o, text: e.target.value }))} maxLength={100} />
         {overlay.text && (
@@ -106,11 +124,13 @@ export default function EditorPage() {
           {FILTERS.map(f => (
             <button key={f.id} className={`filter-thumb${filter === f.id ? ' active' : ''}`}
               onClick={() => setFilter(f.id)}>
-              <span className="thumb-img" style={{ backgroundImage: `url(${photoUrl})`, filter: f.css }} />
+              <span className="thumb-img" style={{ backgroundImage: `url(${mediaUrl})`, filter: f.css }} />
               <span>{f.label}</span>
             </button>
           ))}
         </div>
+          </>
+        )}
         {error && <div className="error">{error}</div>}
         <div className="row end">
           <button className="ghost" onClick={() => nav('/camera')}>Retake</button>
