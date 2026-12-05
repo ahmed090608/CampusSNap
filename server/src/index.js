@@ -33,14 +33,67 @@ function worldUnis() {
   return WORLD_UNIS;
 }
 
+// ---- official welcome post: auto-posted whenever a NEW university joins ----
+const WELCOME_CAPTION = 'Welcome to UniMoment! This is your campus corner of the internet — snap what is happening, add filters or text, and share it with your uni. Posts vanish after 24 hours, so post it before it ghosts you.';
+const WELCOME_TTL_HOURS = 24 * 7; // welcome stays a week so late joiners still see it
+let welcomeAssets = null;
+
+async function ensureWelcomeAssets() {
+  if (welcomeAssets) return welcomeAssets;
+  const W = 1080, H = 1350;
+  const svg = `<svg width="${W}" height="${H}">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f172a"/><stop offset="1" stop-color="#1e3a8a"/>
+    </linearGradient></defs>
+    <rect width="${W}" height="${H}" fill="url(#g)"/>
+    <circle cx="540" cy="330" r="150" fill="none" stroke="#38bdf8" stroke-width="6" opacity="0.5"/>
+    <circle cx="540" cy="330" r="105" fill="#38bdf8" opacity="0.9"/>
+    <rect x="505" y="300" width="70" height="52" rx="10" fill="#0f172a"/>
+    <circle cx="540" cy="326" r="17" fill="#38bdf8"/>
+    <text x="540" y="620" font-family="Arial,sans-serif" font-size="92" font-weight="bold" fill="#fff" text-anchor="middle">UniMoment</text>
+    <text x="540" y="700" font-family="Arial,sans-serif" font-size="38" fill="#93c5fd" text-anchor="middle">your campus, right now</text>
+    <text x="540" y="1050" font-family="Arial,sans-serif" font-size="30" fill="#cbd5e1" text-anchor="middle">snap it · style it · share it</text>
+    <text x="540" y="1100" font-family="Arial,sans-serif" font-size="26" fill="#64748b" text-anchor="middle">posts vanish after 24h — post it before it ghosts you</text>
+  </svg>`;
+  const tplDir = path.join(__dirname, '..', 'data');
+  const img = path.join(tplDir, 'welcome_template.jpg');
+  const th = path.join(tplDir, 'welcome_template-t.jpg');
+  if (!fs.existsSync(img)) {
+    await sharp(Buffer.from(svg)).jpeg({ quality: 88 }).toFile(img);
+    await sharp(img).resize({ width: 640, withoutEnlargement: true }).jpeg({ quality: 72 }).toFile(th);
+  }
+  welcomeAssets = { img, th };
+  return welcomeAssets;
+}
+
+async function postWelcomeToUniversity(uniId) {
+  try {
+    const assets = await ensureWelcomeAssets();
+    const author = db.prepare("SELECT id FROM users WHERE username = 'unimoment'").get();
+    if (!author) return;
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const img = path.join(UPLOAD_DIR, `welcome-${stamp}.jpg`);
+    const th = path.join(UPLOAD_DIR, `welcome-${stamp}-t.jpg`);
+    fs.copyFileSync(assets.img, img);
+    fs.copyFileSync(assets.th, th);
+    const expires = new Date(Date.now() + WELCOME_TTL_HOURS * 3600 * 1000)
+      .toISOString().slice(0, 19).replace('T', ' ');
+    db.prepare(`INSERT INTO posts (author_id, university_id, image_path, thumbnail_path, caption, filter, expires_at)
+      VALUES (?, ?, ?, ?, ?, 'none', ?)`)
+      .run(author.id, uniId, img, th, WELCOME_CAPTION, expires);
+  } catch (e) {
+    console.error('welcome post failed:', e.message);
+  }
+}
+
 // find existing university row or create one (dedupes on name+country)
 function findOrCreateUniversity(name, country) {
   name = name.trim(); country = (country || '').trim();
   let row = db.prepare('SELECT id FROM universities WHERE name = ? AND country = ?').get(name, country);
   if (!row) row = db.prepare("SELECT id FROM universities WHERE name = ? AND country = ''").get(name);
-  if (row) return row.id;
+  if (row) return { id: row.id, isNew: false };
   const info = db.prepare('INSERT INTO universities (name, city, country) VALUES (?, ?, ?)').run(name, '', country);
-  return info.lastInsertRowid;
+  return { id: info.lastInsertRowid, isNew: true };
 }
 
 // ---------- helpers ----------
@@ -88,12 +141,15 @@ app.post('/api/auth/signup', (req, res) => {
   if (username.length < 3 || password.length < 6) return res.status(400).json({ error: 'Username ≥3 chars, password ≥6 chars.' });
 
   // resolve university: explicit id (legacy) or name+country (worldwide search)
-  let uniId = null;
+  let uniId = null, newUni = false;
   if (universityId) {
     const uni = db.prepare('SELECT id FROM universities WHERE id = ?').get(universityId);
     if (uni) uniId = uni.id;
   }
-  if (!uniId && uniName) uniId = findOrCreateUniversity(uniName, uniCountry);
+  if (!uniId && uniName) {
+    const r = findOrCreateUniversity(uniName, uniCountry);
+    uniId = r.id; newUni = r.isNew;
+  }
   if (!uniId) return res.status(400).json({ error: 'Pick your university.' });
   const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
   if (exists) return res.status(409).json({ error: 'Username already taken.' });
@@ -104,6 +160,8 @@ app.post('/api/auth/signup', (req, res) => {
   ).run(username, displayName, hash, uniId);
 
   const user = { id: info.lastInsertRowid, username, displayName, universityId: uniId };
+  // brand-new campus? seed its feed with the official welcome post
+  if (newUni) postWelcomeToUniversity(uniId);
   res.status(201).json({ token: jwt.sign(user, JWT_SECRET, { expiresIn: '30d' }), user });
 });
 
@@ -544,8 +602,32 @@ app.post('/api/notifications/read', auth, (req, res) => {
   res.json({ ok: true });
 });
 
+// official account must exist even on a fresh database
+function ensureOfficialUser() {
+  if (db.prepare("SELECT id FROM users WHERE username = 'unimoment'").get()) return;
+  const uni = db.prepare('SELECT id FROM universities ORDER BY id LIMIT 1').get();
+  if (!uni) return;
+  const hash = bcrypt.hashSync('unimoment' + Date.now().toString(36), 10);
+  db.prepare('INSERT INTO users (username, display_name, password_hash, university_id) VALUES (?,?,?,?)')
+    .run('unimoment', 'UniMoment ✨', hash, uni.id);
+}
+
+// every campus keeps a live welcome post — reposts weekly after the old one expires
+async function ensureWelcomePosts() {
+  const author = db.prepare("SELECT id FROM users WHERE username = 'unimoment'").get();
+  if (!author) return;
+  const unis = db.prepare('SELECT id FROM universities').all();
+  for (const u of unis) {
+    const live = db.prepare(`SELECT 1 FROM posts WHERE author_id = ? AND university_id = ?
+      AND expires_at > datetime('now') LIMIT 1`).get(author.id, u.id);
+    if (!live) await postWelcomeToUniversity(u.id);
+  }
+}
+
 // periodic cleanup every 10 min
-setInterval(expireOldPosts, 10 * 60 * 1000);
+setInterval(() => { expireOldPosts(); ensureWelcomePosts(); }, 10 * 60 * 1000);
+ensureOfficialUser();
+ensureWelcomeAssets().then(ensureWelcomePosts); // seed welcomes on boot
 
 // serve the built React app (SPA fallback)
 app.get('*', (req, res, next) => {
