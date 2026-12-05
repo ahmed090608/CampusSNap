@@ -8,3 +8,5 @@ Thumbs.db
 # runtime data — recreated on boot, never commit
 server/data/
 server/uploads/
+*.tsbuildinfo
+server/*.log

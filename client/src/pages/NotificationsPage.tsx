@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, Notification } from '../api';
 
-const ICONS: Record<string, string> = { comment: '💬', message: '✉️', post: '📸' };
+const ICONS: Record<string, string> = { comment: '💬', message: '✉️', post: '📸', like: '❤️', moderation: '🛡️' };
 
 export default function NotificationsPage() {
   const [items, setItems] = useState<Notification[]>([]);

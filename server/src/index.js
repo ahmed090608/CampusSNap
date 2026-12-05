@@ -3,6 +3,7 @@ import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
+import sharp from 'sharp';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +18,9 @@ const POST_TTL_HOURS = 24;
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
-app.use('/uploads', express.static(UPLOAD_DIR));
+app.use('/uploads', express.static(UPLOAD_DIR, {
+  setHeaders: (res) => res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'),
+}));
 app.use(express.static(DIST));
 
 // ---------- helpers ----------
@@ -33,10 +36,14 @@ function auth(req, res, next) {
   }
 }
 
-function postRow(r) {
+function postRow(r, meId) {
+  const likeCount = db.prepare('SELECT COUNT(*) AS c FROM likes WHERE post_id = ?').get(r.id).c;
+  const likedByMe = meId ? !!db.prepare('SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?').get(r.id, meId) : false;
   return {
     id: r.id,
     imageUrl: `/uploads/${path.basename(r.image_path)}`,
+    thumbnailUrl: r.thumbnail_path ? `/uploads/${path.basename(r.thumbnail_path)}` : null,
+    likeCount, likedByMe,
     caption: r.caption,
     filter: r.filter,
     textOverlay: r.text_overlay,
@@ -97,37 +104,51 @@ app.get('/api/universities', (req, res) => {
   res.json(db.prepare('SELECT id, name, city FROM universities ORDER BY name').all());
 });
 
-// ---------- posts ----------
-const storage = multer.diskStorage({
-  destination: UPLOAD_DIR,
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
-    cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`);
-  },
-});
+// ---------- image pipeline: buffer -> resized JPEG (+ thumbnail for posts) ----------
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    const ok = /\.(jpg|jpeg|png|webp)$/i.test(file.originalname);
+    const ok = /\.(jpg|jpeg|png|webp)$/i.test(file.originalname) || /^image\//.test(file.mimetype);
     cb(ok ? null : new Error('Only JPG/PNG/WEBP images.'), ok);
   },
 });
 
+async function saveImage(buffer, { maxDim = 1600, quality = 82, thumb = false } = {}) {
+  const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+  const fullPath = path.join(UPLOAD_DIR, name);
+  const img = sharp(buffer).rotate().resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true });
+  await img.jpeg({ quality, mozjpeg: true }).toFile(fullPath);
+  let thumbPath = '';
+  if (thumb) {
+    const tName = name.replace('.jpg', '-t.jpg');
+    thumbPath = path.join(UPLOAD_DIR, tName);
+    await sharp(buffer).rotate().resize({ width: 640, height: 640, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 72, mozjpeg: true }).toFile(thumbPath);
+  }
+  return { path: fullPath, thumbPath };
+}
+
 function expireOldPosts() {
   const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
-  const olds = db.prepare('SELECT id, image_path FROM posts WHERE expires_at <= ?').all(now);
+  const olds = db.prepare('SELECT id, image_path, thumbnail_path FROM posts WHERE expires_at <= ?').all(now);
   for (const p of olds) {
-    for (const f of [p.image_path]) {
-      try { fs.unlinkSync(f); } catch {}
+    for (const f of [p.image_path, p.thumbnail_path]) {
+      if (f) { try { fs.unlinkSync(f); } catch {} }
     }
     db.prepare('DELETE FROM posts WHERE id = ?').run(p.id);
   }
   return olds.length;
 }
 
-app.post('/api/posts', auth, upload.single('image'), (req, res) => {
+app.post('/api/posts', auth, upload.single('image'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Image is required.' });
+  let saved;
+  try {
+    saved = await saveImage(req.file.buffer, { thumb: true });
+  } catch {
+    return res.status(400).json({ error: 'Could not process that image.' });
+  }
   const caption = (req.body.caption || '').slice(0, 500);
   const filter = ['none', 'bw', 'warm', 'cool', 'vivid', 'fade'].includes(req.body.filter) ? req.body.filter : 'none';
   const textOverlay = (req.body.textOverlay || '').slice(0, 200);
@@ -139,9 +160,9 @@ app.post('/api/posts', auth, upload.single('image'), (req, res) => {
 
   const me = db.prepare('SELECT university_id FROM users WHERE id = ?').get(req.user.id);
   const info = db.prepare(`
-    INSERT INTO posts (author_id, university_id, image_path, caption, filter, text_overlay, overlay_style, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    req.user.id, me.university_id, req.file.path, caption, filter, textOverlay,
+    INSERT INTO posts (author_id, university_id, image_path, thumbnail_path, caption, filter, text_overlay, overlay_style, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    req.user.id, me.university_id, saved.path, saved.thumbPath, caption, filter, textOverlay,
     JSON.stringify(overlayStyle), expires);
 
   // notify everyone else at the same university: "X posted on your campus"
@@ -154,7 +175,7 @@ app.post('/api/posts', auth, upload.single('image'), (req, res) => {
     ins.run(m.id, req.user.id, `${poster.display_name} posted at ${uniName}`, info.lastInsertRowid);
   }
 
-  res.status(201).json({ post: postRow(db.prepare(POST_SELECT + ' WHERE p.id = ?').get(info.lastInsertRowid)) });
+  res.status(201).json({ post: postRow(db.prepare(POST_SELECT + ' WHERE p.id = ?').get(info.lastInsertRowid), req.user.id) });
 });
 
 // GET /api/feed?scope=own|other|all
@@ -171,7 +192,7 @@ app.get('/api/feed', auth, (req, res) => {
 
   const rows = db.prepare(`${POST_SELECT} ${where} ORDER BY p.created_at DESC LIMIT ? OFFSET ?`)
     .all(...args, limit, offset);
-  res.json({ posts: rows.map(postRow), scope });
+  res.json({ posts: rows.map(r => postRow(r, req.user.id)), scope });
 });
 
 // edit own post: caption, text overlay, filter
@@ -188,7 +209,7 @@ app.patch('/api/posts/:id', auth, (req, res) => {
   }
   db.prepare('UPDATE posts SET caption = ?, text_overlay = ?, filter = ?, overlay_style = ? WHERE id = ?')
     .run(caption, textOverlay, filter, overlayStyle, post.id);
-  res.json({ post: postRow(db.prepare(POST_SELECT + ' WHERE p.id = ?').get(post.id)) });
+  res.json({ post: postRow(db.prepare(POST_SELECT + ' WHERE p.id = ?').get(post.id), req.user.id) });
 });
 
 // report a post — 10 reports auto-removes it
@@ -207,7 +228,7 @@ app.post('/api/posts/:id/report', auth, (req, res) => {
   const count = db.prepare('SELECT COUNT(*) AS c FROM reports WHERE post_id = ?').get(post.id).c;
   let removed = false;
   if (count >= REPORT_LIMIT) {
-    try { fs.unlinkSync(post.image_path); } catch {}
+    for (const f of [post.image_path, post.thumbnail_path]) { if (f) { try { fs.unlinkSync(f); } catch {} } }
     db.prepare('DELETE FROM posts WHERE id = ?').run(post.id);
     const author = db.prepare('SELECT display_name FROM users WHERE id = ?').get(post.author_id);
     db.prepare(`INSERT INTO notifications (user_id, actor_id, type, text)
@@ -218,12 +239,35 @@ app.post('/api/posts/:id/report', auth, (req, res) => {
   res.json({ ok: true, reports: count, removed });
 });
 
+// like / unlike a post (toggle)
+app.post('/api/posts/:id/like', auth, (req, res) => {
+  const post = db.prepare("SELECT id, author_id FROM posts WHERE id = ? AND expires_at > datetime('now')").get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found or expired.' });
+  const existing = db.prepare('SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?').get(post.id, req.user.id);
+  let liked;
+  if (existing) {
+    db.prepare('DELETE FROM likes WHERE post_id = ? AND user_id = ?').run(post.id, req.user.id);
+    liked = false;
+  } else {
+    db.prepare('INSERT INTO likes (post_id, user_id) VALUES (?, ?)').run(post.id, req.user.id);
+    liked = true;
+    if (post.author_id !== req.user.id) {
+      const actor = db.prepare('SELECT display_name FROM users WHERE id = ?').get(req.user.id);
+      db.prepare(`INSERT INTO notifications (user_id, actor_id, type, text, post_id)
+        VALUES (?, ?, 'like', ?, ?)`).run(post.author_id, req.user.id,
+        `${actor.display_name} liked your post`, post.id);
+    }
+  }
+  const likeCount = db.prepare('SELECT COUNT(*) AS c FROM likes WHERE post_id = ?').get(post.id).c;
+  res.json({ liked, likeCount });
+});
+
 app.delete('/api/posts/:id', auth, (req, res) => {
   const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
   if (!post) return res.status(404).json({ error: 'Post not found.' });
   if (post.author_id !== req.user.id && req.user.id !== 1)
     return res.status(403).json({ error: 'Not your post.' });
-  try { fs.unlinkSync(post.image_path); } catch {}
+  for (const f of [post.image_path, post.thumbnail_path]) { if (f) { try { fs.unlinkSync(f); } catch {} } }
   db.prepare('DELETE FROM posts WHERE id = ?').run(post.id);
   res.json({ ok: true });
 });
@@ -242,7 +286,7 @@ const COMMENT_SELECT = `
 app.get('/api/posts/:id', auth, (req, res) => {
   const row = db.prepare(POST_SELECT + ' WHERE p.id = ? AND p.expires_at > datetime(\'now\')').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Post not found or expired.' });
-  res.json({ post: postRow(row) });
+  res.json({ post: postRow(row, req.user.id) });
 });
 
 app.get('/api/posts/:id/comments', auth, (req, res) => {
@@ -283,7 +327,7 @@ app.get('/api/search', auth, (req, res) => {
     ORDER BY p.created_at DESC LIMIT 20`).all(q, q, q);
   res.json({
     people: people.map(p => ({ id: p.id, username: p.username, displayName: p.display_name, universityName: p.university_name })),
-    posts: posts.map(postRow),
+    posts: posts.map(r => postRow(r, req.user.id)),
   });
 });
 
@@ -299,7 +343,7 @@ app.get('/api/users/:id/posts', auth, (req, res) => {
   const rows = db.prepare(POST_SELECT + `
     WHERE p.author_id = ? AND p.expires_at > datetime('now')
     ORDER BY p.created_at DESC LIMIT 50`).all(req.params.id);
-  res.json({ posts: rows.map(postRow) });
+  res.json({ posts: rows.map(r => postRow(r, req.user.id)) });
 });
 
 app.patch('/api/me', auth, (req, res) => {
@@ -316,13 +360,13 @@ function convRow(c, meId) {
     JOIN users u ON u.id = cm.user_id
     WHERE cm.conversation_id = ? AND cm.user_id != ?`).all(c.id, meId);
   const last = db.prepare(`
-    SELECT m.text, m.sender_id, m.created_at FROM messages m
+    SELECT m.text, m.image_path, m.sender_id, m.created_at FROM messages m
     WHERE m.conversation_id = ? ORDER BY m.id DESC LIMIT 1`).get(c.id);
   return {
     id: c.id,
     members,
     other: members[0] || null,
-    lastMessage: last ? { text: last.text, fromMe: last.sender_id === meId, at: last.created_at } : null,
+    lastMessage: last ? { text: last.text, hasImage: !!last.image_path, fromMe: last.sender_id === meId, at: last.created_at } : null,
     createdAt: c.created_at,
   };
 }
@@ -375,19 +419,28 @@ app.get('/api/chats/:id/messages', auth, (req, res) => {
     WHERE m.conversation_id = ? ORDER BY m.id ASC LIMIT 200`).all(req.params.id);
   res.json({ messages: rows.map(m => ({
     id: m.id, text: m.text, createdAt: m.created_at,
+    imageUrl: m.image_path ? `/uploads/${path.basename(m.image_path)}` : null,
     mine: m.sender_id === req.user.id,
     sender: { id: m.sender_id, username: m.username, displayName: m.display_name },
   })) });
 });
 
-app.post('/api/chats/:id/messages', auth, (req, res) => {
+app.post('/api/chats/:id/messages', auth, upload.single('image'), async (req, res) => {
   const member = db.prepare('SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
     .get(req.params.id, req.user.id);
   if (!member) return res.status(403).json({ error: 'Not your conversation.' });
   const text = (req.body.text || '').trim().slice(0, 1000);
-  if (!text) return res.status(400).json({ error: 'Message cannot be empty.' });
-  const info = db.prepare('INSERT INTO messages (conversation_id, sender_id, text) VALUES (?, ?, ?)')
-    .run(req.params.id, req.user.id, text);
+  let imagePath = '';
+  if (req.file) {
+    try {
+      imagePath = (await saveImage(req.file.buffer, { maxDim: 1400, quality: 80 })).path;
+    } catch {
+      return res.status(400).json({ error: 'Could not process that image.' });
+    }
+  }
+  if (!text && !imagePath) return res.status(400).json({ error: 'Message cannot be empty.' });
+  const info = db.prepare('INSERT INTO messages (conversation_id, sender_id, text, image_path) VALUES (?, ?, ?, ?)')
+    .run(req.params.id, req.user.id, text, imagePath);
   // notify every other member of the conversation
   const others = db.prepare('SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ?')
     .all(req.params.id, req.user.id);
@@ -395,12 +448,13 @@ app.post('/api/chats/:id/messages', auth, (req, res) => {
   for (const o of others) {
     db.prepare(`INSERT INTO notifications (user_id, actor_id, type, text, chat_id)
       VALUES (?, ?, 'message', ?, ?)`).run(o.user_id, req.user.id,
-      `${sender.display_name}: ${text.slice(0, 60)}`, req.params.id);
+      imagePath && !text ? `${sender.display_name} sent a photo` : `${sender.display_name}: ${text.slice(0, 60)}`, req.params.id);
   }
   const m = db.prepare(`SELECT m.*, u.username, u.display_name FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?`)
     .get(info.lastInsertRowid);
   res.status(201).json({ message: {
     id: m.id, text: m.text, createdAt: m.created_at, mine: true,
+    imageUrl: m.image_path ? `/uploads/${path.basename(m.image_path)}` : null,
     sender: { id: m.sender_id, username: m.username, displayName: m.display_name },
   } });
 });

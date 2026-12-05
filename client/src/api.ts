@@ -6,10 +6,11 @@ export interface User {
   universityId: number; universityName?: string;
 }
 export interface Post {
-  id: number; imageUrl: string; caption: string;
+  id: number; imageUrl: string; thumbnailUrl: string | null; caption: string;
   filter: string; textOverlay: string;
   overlayStyle: { x?: number; y?: number; sizePct?: number; color?: string };
   createdAt: string; expiresAt: string;
+  likeCount: number; likedByMe: boolean;
   author: { id: number; username: string; displayName: string };
   university: { id: number; name: string };
 }
@@ -38,11 +39,12 @@ export interface ChatSummary {
   id: number;
   members: { id: number; username: string; displayName: string }[];
   other: { id: number; username: string; displayName: string } | null;
-  lastMessage: { text: string; fromMe: boolean; at: string } | null;
+  lastMessage: { text: string; hasImage: boolean; fromMe: boolean; at: string } | null;
   createdAt: string;
 }
 export interface Message {
   id: number; text: string; createdAt: string; mine: boolean;
+  imageUrl: string | null;
   sender: { id: number; username: string; displayName: string };
 }
 
@@ -60,8 +62,8 @@ export const api = {
   login: (b: { username: string; password: string }) =>
     req<{ token: string; user: User }>('/api/auth/login', { method: 'POST', body: JSON.stringify(b) }),
   me: () => req<{ user: User | null }>('/api/me'),
-  feed: (scope: 'own' | 'other' | 'all', offset = 0) =>
-    req<{ posts: Post[]; scope: string }>(`/api/feed?scope=${scope}&limit=30&offset=${offset}`),
+  feed: (scope: 'own' | 'other' | 'all', offset = 0, limit = 30) =>
+    req<{ posts: Post[]; scope: string }>(`/api/feed?scope=${scope}&limit=${limit}&offset=${offset}`),
   createPost: (image: Blob, fields: Record<string, string>) => {
     const fd = new FormData();
     fd.append('image', image, 'photo.jpg');
@@ -73,6 +75,8 @@ export const api = {
     req<{ post: Post }>(`/api/posts/${id}`, { method: 'PATCH', body: JSON.stringify(fields) }),
   reportPost: (id: number, reason?: string) =>
     req<{ ok: boolean; reports: number; removed: boolean }>(`/api/posts/${id}/report`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  likePost: (id: number) =>
+    req<{ liked: boolean; likeCount: number }>(`/api/posts/${id}/like`, { method: 'POST' }),
   post: (id: number) => req<{ post: Post }>(`/api/posts/${id}`),
   comments: (id: number) => req<{ comments: Comment[] }>(`/api/posts/${id}/comments`),
   addComment: (id: number, text: string) =>
@@ -86,6 +90,12 @@ export const api = {
   messages: (chatId: number) => req<{ messages: Message[] }>(`/api/chats/${chatId}/messages`),
   sendMessage: (chatId: number, text: string) =>
     req<{ message: Message }>(`/api/chats/${chatId}/messages`, { method: 'POST', body: JSON.stringify({ text }) }),
+  sendPhoto: (chatId: number, image: Blob, text = '') => {
+    const fd = new FormData();
+    fd.append('image', image, 'photo.jpg');
+    if (text) fd.append('text', text);
+    return req<{ message: Message }>(`/api/chats/${chatId}/messages`, { method: 'POST', body: fd });
+  },
   notifications: () => req<{ unread: number; notifications: Notification[] }>('/api/notifications'),
   readNotifications: (id?: number) =>
     req<{ ok: boolean }>('/api/notifications/read', { method: 'POST', body: JSON.stringify(id ? { id } : {}) }),

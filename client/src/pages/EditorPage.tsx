@@ -104,8 +104,10 @@ export default function EditorPage() {
         )}
         <div className="filters">
           {FILTERS.map(f => (
-            <button key={f.id} className={filter === f.id ? 'chip active' : 'chip'} onClick={() => setFilter(f.id)}>
-              {f.label}
+            <button key={f.id} className={`filter-thumb${filter === f.id ? ' active' : ''}`}
+              onClick={() => setFilter(f.id)}>
+              <span className="thumb-img" style={{ backgroundImage: `url(${photoUrl})`, filter: f.css }} />
+              <span>{f.label}</span>
             </button>
           ))}
         </div>

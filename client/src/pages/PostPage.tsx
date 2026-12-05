@@ -4,6 +4,7 @@ import { api, Post, Comment, hoursLeft } from '../api';
 import { useSession } from '../App';
 import PostMenu from '../components/PostMenu';
 import PostImage from '../components/PostImage';
+import { toast } from '../components/Toast';
 
 const FILTERS = ['none', 'bw', 'warm', 'cool', 'vivid', 'fade'];
 
@@ -41,8 +42,17 @@ export default function PostPage() {
     try {
       const r = await api.updatePost(post!.id, form);
       setPost(r.post); setEditing(false); cancelEdit();
-    } catch (err: any) { alert(err.message); }
+    } catch (err: any) { toast(err.message, 'error'); }
     setSaving(false);
+  }
+
+  function toggleLike() {
+    if (!post) return;
+    const prev = post;
+    setPost({ ...post, likedByMe: !post.likedByMe, likeCount: post.likeCount + (post.likedByMe ? -1 : 1) });
+    api.likePost(post.id).then(r => {
+      setPost(p => p ? { ...p, likedByMe: r.liked, likeCount: r.likeCount } : p);
+    }).catch(err => { toast(err.message, 'error'); setPost(prev); });
   }
 
   async function send(e: React.FormEvent) {
@@ -102,6 +112,13 @@ export default function PostPage() {
             </>
           )}
         </div>
+        <div className="post-actions">
+          <button className={`like-btn${post.likedByMe ? ' liked' : ''}`} onClick={toggleLike}>
+            <span className="heart">{post.likedByMe ? '❤️' : '🤍'}</span>
+            <span>{post.likeCount}</span>
+          </button>
+          <span className="muted small">{comments.length} comment{comments.length === 1 ? '' : 's'}</span>
+        </div>
       </div>
 
       <div className="comments">
@@ -109,10 +126,13 @@ export default function PostPage() {
         {comments.length === 0 && <p className="muted">No comments yet — say something!</p>}
         {comments.map(c => (
           <div className="comment" key={c.id}>
-            <button className="link" onClick={() => nav(`/user/${c.author.id}`)}>
-              <b>{c.author.displayName}</b>
-            </button>
-            <span className="comment-text">{c.text}</span>
+            <div className="c-avatar">{c.author.displayName[0].toUpperCase()}</div>
+            <div>
+              <button className="link" onClick={() => nav(`/user/${c.author.id}`)}>
+                <b className="small">{c.author.displayName}</b>
+              </button>
+              <div className="comment-text">{c.text}</div>
+            </div>
           </div>
         ))}
         <div ref={bottomRef} />

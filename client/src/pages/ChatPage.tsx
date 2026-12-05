@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api, Message } from '../api';
+import { toast } from '../components/Toast';
 
 export default function ChatPage() {
   const { id } = useParams();
   const nav = useNavigate();
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState('');
+  const [photo, setPhoto] = useState<Blob | null>(null);
+  const [photoPreview, setPhotoPreview] = useState('');
   const [otherName, setOtherName] = useState('');
   const [error, setError] = useState('');
+  const [sending, setSending] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -31,15 +36,35 @@ export default function ChatPage() {
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages.length]);
 
+  useEffect(() => () => { if (photoPreview) URL.revokeObjectURL(photoPreview); }, [photoPreview]);
+
+  function pickPhoto(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    if (!f.type.startsWith('image/')) { toast('Pick an image file', 'error'); return; }
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+    setPhoto(f);
+    setPhotoPreview(URL.createObjectURL(f));
+  }
+
   async function send(e: React.FormEvent) {
     e.preventDefault();
     const t = text.trim();
-    if (!t) return;
+    if ((!t && !photo) || sending) return;
+    setSending(true);
+    const prevText = text;
     setText('');
+    const prevPhoto = photo, prevPreview = photoPreview;
+    setPhoto(null); setPhotoPreview('');
     try {
-      const r = await api.sendMessage(+id!, t);
+      const r = prevPhoto ? await api.sendPhoto(+id!, prevPhoto, t) : await api.sendMessage(+id!, t);
       setMessages(m => [...m, r.message]);
-    } catch (err: any) { setError(err.message); setText(t); }
+    } catch (err: any) {
+      toast(err.message, 'error');
+      setText(prevText); setPhoto(prevPhoto); setPhotoPreview(prevPreview);
+    }
+    setSending(false);
   }
 
   return (
@@ -54,14 +79,26 @@ export default function ChatPage() {
         {messages.map(m => (
           <div key={m.id} className={m.mine ? 'bubble mine' : 'bubble'}>
             {!m.mine && <div className="bubble-sender">{m.sender.displayName}</div>}
+            {m.imageUrl && <img src={m.imageUrl} alt="" loading="lazy" />}
             {m.text}
           </div>
         ))}
         <div ref={bottomRef} />
       </div>
+      {photoPreview && (
+        <div className="comment-box" style={{ borderTop: 'none' }}>
+          <img src={photoPreview} alt="preview" className="photo-preview" />
+          <button className="ghost small-btn" onClick={() => { URL.revokeObjectURL(photoPreview); setPhoto(null); setPhotoPreview(''); }}>✕</button>
+        </div>
+      )}
       <form className="comment-box" onSubmit={send}>
-        <input placeholder="Message…" value={text} onChange={e => setText(e.target.value)} maxLength={1000} />
-        <button className="primary" type="submit" disabled={!text.trim()}>Send</button>
+        <input type="file" accept="image/*" ref={fileRef} hidden onChange={pickPhoto} />
+        <button type="button" className="attach-btn" onClick={() => fileRef.current?.click()} aria-label="Send photo">📎</button>
+        <input placeholder={photo ? 'Add a caption (optional)…' : 'Message…'} value={text}
+          onChange={e => setText(e.target.value)} maxLength={1000} />
+        <button className="primary" type="submit" disabled={(!text.trim() && !photo) || sending}>
+          {sending ? '…' : 'Send'}
+        </button>
       </form>
     </div>
   );

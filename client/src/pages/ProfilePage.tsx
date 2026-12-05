@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import Bell from '../components/Bell';
 import { api, Post } from '../api';
+import { toast } from '../components/Toast';
 import { useSession } from '../App';
 import PostImage from '../components/PostImage';
 
@@ -34,14 +35,14 @@ export default function ProfilePage() {
       const me = await api.me();
       if (me.user) setUser({ ...me.user, universityName: me.user.universityName });
       setEditing(false);
-    } catch (e: any) { alert(e.message); }
+    } catch (e: any) { toast(e.message, 'error'); }
   }
 
   async function message() {
     try {
       const r = await api.openChat(profile.id ?? +id!);
       nav(`/chat/${r.chat.id}`);
-    } catch (e: any) { alert(e.message); }
+    } catch (e: any) { toast(e.message, 'error'); }
   }
 
   if (!profile) return <div className="center"><div className="spinner" /></div>;
@@ -79,7 +80,7 @@ export default function ProfilePage() {
       <div className="grid">
         {posts.map(p => (
           <div className="card" key={p.id} onClick={() => nav(`/post/${p.id}`)} style={{ cursor: 'pointer' }}>
-            <div className="card-img"><PostImage post={p} /></div>
+            <div className="card-img"><PostImage post={p} thumb /></div>
           </div>
         ))}
       </div>

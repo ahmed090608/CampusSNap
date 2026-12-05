@@ -12,6 +12,7 @@ import SearchPage from './pages/SearchPage';
 import ProfilePage from './pages/ProfilePage';
 import NotificationsPage from './pages/NotificationsPage';
 import BottomNav from './components/BottomNav';
+import Toaster from './components/Toast';
 
 export interface Session { user: User | null; setUser: (u: User | null) => void }
 
@@ -22,6 +23,7 @@ function Shell({ children }: { children: ReactNode }) {
     <div className="app-shell">
       <div className="app-main">{children}</div>
       {!hideNav && <BottomNav />}
+      <Toaster />
     </div>
   );
 }

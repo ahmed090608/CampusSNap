@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, Post, hoursLeft } from '../api';
 import { useSession } from '../App';
 import Bell from '../components/Bell';
 import PostImage from '../components/PostImage';
 import PostMenu from '../components/PostMenu';
+import { toast } from '../components/Toast';
 
 type Scope = 'own' | 'other' | 'all';
 const SCOPES: { id: Scope; label: string }[] = [
@@ -12,6 +13,7 @@ const SCOPES: { id: Scope; label: string }[] = [
   { id: 'other', label: 'Other Universities' },
   { id: 'all', label: 'Everyone' },
 ];
+const PAGE = 12;
 
 export default function FeedPage() {
   const { user } = useSession();
@@ -19,18 +21,55 @@ export default function FeedPage() {
   const [posts, setPosts] = useState<Post[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [done, setDone] = useState(false);
+  const loadingMore = useRef(false);
   const nav = useNavigate();
 
   const load = useCallback(async (s: Scope) => {
-    setLoading(true); setError('');
+    setLoading(true); setError(''); setDone(false);
     try {
-      const r = await api.feed(s);
+      const r = await api.feed(s, 0, PAGE);
       setPosts(r.posts);
+      setDone(r.posts.length < PAGE);
     } catch (e: any) { setError(e.message); }
     setLoading(false);
   }, []);
 
   useEffect(() => { load(scope); }, [scope, load]);
+
+  const loadMore = useCallback(async () => {
+    if (loadingMore.current || done) return;
+    loadingMore.current = true;
+    try {
+      const r = await api.feed(scope, posts.length, PAGE);
+      setPosts(p => [...p, ...r.posts]);
+      setDone(r.posts.length < PAGE);
+    } catch { /* keep what we have */ }
+    loadingMore.current = false;
+  }, [scope, posts.length, done]);
+
+  // infinite scroll sentinel
+  const sentinel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(entries => {
+      if (entries[0].isIntersecting) loadMore();
+    }, { rootMargin: '400px' });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [loadMore, posts.length]);
+
+  function toggleLike(p: Post, e: React.MouseEvent) {
+    e.stopPropagation();
+    // optimistic update
+    setPosts(list => list.map(x => x.id === p.id
+      ? { ...x, likedByMe: !x.likedByMe, likeCount: x.likeCount + (x.likedByMe ? -1 : 1) }
+      : x));
+    api.likePost(p.id).then(r => {
+      setPosts(list => list.map(x => x.id === p.id ? { ...x, likedByMe: r.liked, likeCount: r.likeCount } : x));
+    }).catch(err => { toast(err.message, 'error'); load(scope); });
+  }
 
   return (
     <div className="page feed-page">
@@ -39,9 +78,7 @@ export default function FeedPage() {
           <h2>CampusSnap</h2>
           <div className="muted small">{user?.displayName} · {user?.universityName}</div>
         </div>
-        <div className="top-actions">
-          <Bell />
-        </div>
+        <div className="top-actions"><Bell /></div>
       </header>
 
       <div className="scope-tabs">
@@ -52,11 +89,15 @@ export default function FeedPage() {
         ))}
       </div>
 
-      {error && <div className="error center">{error}</div>}
-      {loading && <div className="center"><div className="spinner" /></div>}
+      {error && <div className="error">{error}</div>}
+      {loading && (
+        <div className="grid">
+          {[0, 1, 2, 3, 4, 5].map(i => <div key={i} className="skel skel-card" style={{ aspectRatio: '4/5' }} />)}
+        </div>
+      )}
       {!loading && posts.length === 0 && (
         <div className="center col empty">
-          <div style={{ fontSize: 48 }}>📭</div>
+          <div className="big-emoji">📭</div>
           <p>No posts {scope === 'own' ? 'from your university' : scope === 'other' ? 'from other universities' : ''} yet.<br />Be the first — tap <b>＋ Add</b>!</p>
         </div>
       )}
@@ -67,7 +108,7 @@ export default function FeedPage() {
           return (
             <div className="card" key={p.id} onClick={() => nav(`/post/${p.id}`)} style={{ cursor: 'pointer' }}>
               <div className="card-img">
-                <PostImage post={p} />
+                <PostImage post={p} thumb />
                 <PostMenu post={p} isOwner={p.author.id === user?.id} compact
                   onDeleted={() => setPosts(x => x.filter(y => y.id !== p.id))}
                   onEdit={() => nav(`/post/${p.id}?edit=1`)} />
@@ -82,11 +123,19 @@ export default function FeedPage() {
                 <div className="uni small muted">{p.university.name}</div>
                 {p.caption && <div className="caption">{p.caption}</div>}
                 {p.textOverlay && <div className="overlay-note">“{p.textOverlay}”</div>}
+                <div className="post-actions">
+                  <button className={`like-btn${p.likedByMe ? ' liked' : ''}`} onClick={e => toggleLike(p, e)}>
+                    <span className="heart">{p.likedByMe ? '❤️' : '🤍'}</span>
+                    {p.likeCount > 0 && <span>{p.likeCount}</span>}
+                  </button>
+                </div>
               </div>
             </div>
           );
         })}
       </div>
+      <div ref={sentinel} style={{ height: 1 }} />
+      {!done && !loading && posts.length > 0 && <div className="center" style={{ padding: '18px 0' }}><div className="spinner" style={{ width: 26, height: 26, borderWidth: 2 }} /></div>}
     </div>
   );
 }

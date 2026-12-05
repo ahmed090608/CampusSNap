@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Bell from '../components/Bell';
 import { api, Post } from '../api';
+import { toast } from '../components/Toast';
 import PostImage from '../components/PostImage';
 
 export default function SearchPage() {
@@ -25,7 +26,7 @@ export default function SearchPage() {
     try {
       const r = await api.openChat(userId);
       nav(`/chat/${r.chat.id}`);
-    } catch (e: any) { alert(e.message); }
+    } catch (e: any) { toast(e.message, 'error'); }
   }
 
   return (
@@ -58,7 +59,7 @@ export default function SearchPage() {
       <div className="grid">
         {posts.map(p => (
           <div className="card" key={p.id} onClick={() => nav(`/post/${p.id}`)} style={{ cursor: 'pointer' }}>
-            <div className="card-img"><PostImage post={p} /></div>
+            <div className="card-img"><PostImage post={p} thumb /></div>
             <div className="card-body">
               <b>{p.author.displayName}</b>
               <div className="muted small">{p.caption || p.university.name}</div>

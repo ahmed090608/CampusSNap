@@ -35,7 +35,10 @@ export default function MessagesPage() {
               {c.lastMessage && <span className="muted small">{c.lastMessage.at.slice(11, 16)}</span>}
             </div>
             <div className="muted small ellipsis">
-              {c.lastMessage ? (c.lastMessage.fromMe ? 'You: ' : '') + c.lastMessage.text : 'Say hello!'}
+              {c.lastMessage
+                ? (c.lastMessage.fromMe ? 'You: ' : '') +
+                  (c.lastMessage.hasImage ? (c.lastMessage.text ? `📷 ${c.lastMessage.text}` : '📷 Photo') : c.lastMessage.text)
+                : 'Say hello!'}
             </div>
           </div>
         </button>
