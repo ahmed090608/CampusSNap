@@ -67,6 +67,30 @@ export default function EditorPage() {
 
   useEffect(draw, [filter, overlay]);
 
+  // grab a frame ~1s into the video as the feed thumbnail
+  function grabVideoThumb(): Promise<Blob | null> {
+    return new Promise(resolve => {
+      const v = videoRef.current;
+      if (!v || !v.videoWidth) return resolve(null);
+      const done = () => {
+        try {
+          const c = document.createElement('canvas');
+          const scale = Math.min(640 / v.videoWidth, 1);
+          c.width = Math.round(v.videoWidth * scale);
+          c.height = Math.round(v.videoHeight * scale);
+          c.getContext('2d')!.drawImage(v, 0, 0, c.width, c.height);
+          c.toBlob(b => resolve(b), 'image/jpeg', 0.8);
+        } catch { resolve(null); }
+      };
+      const target = Math.min(1, (v.duration || 2) / 2);
+      if (Math.abs(v.currentTime - target) < 0.05) return done();
+      const onSeeked = () => { v.removeEventListener('seeked', onSeeked); done(); };
+      v.addEventListener('seeked', onSeeked);
+      try { v.currentTime = target; } catch { resolve(null); }
+      setTimeout(() => { v.removeEventListener('seeked', onSeeked); done(); }, 3000);
+    });
+  }
+
   async function post() {
     if (!mediaUrl || busy) return;
     setBusy(true); setError('');
@@ -74,12 +98,13 @@ export default function EditorPage() {
       // upload the RAW media — filter + text are metadata, rendered client-side
       const blob = await (await fetch(mediaUrl)).blob();
       const ext = isVideo ? (videoType.includes('mp4') ? 'mp4' : 'webm') : 'jpg';
+      const thumb = isVideo ? await grabVideoThumb() : undefined;
       await api.createPost(blob, {
         caption,
         filter: isVideo ? 'none' : filter,
         textOverlay: isVideo ? '' : overlay.text,
         overlayStyle: isVideo ? '{}' : JSON.stringify({ x: overlay.x, y: overlay.y, sizePct: overlay.sizePct, color: overlay.color }),
-      }, isVideo ? `video.${ext}` : 'photo.jpg');
+      }, isVideo ? `video.${ext}` : 'photo.jpg', thumb || undefined);
       sessionStorage.removeItem('cs_photo');
       sessionStorage.removeItem('cs_video');
       nav('/');

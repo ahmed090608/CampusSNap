@@ -285,16 +285,25 @@ function saveVideo(buffer, mimetype) {
   return p;
 }
 
-app.post('/api/posts', auth, upload.single('image'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'Media is required.' });
-  const isVideo = VIDEO_MIME.test(req.file.mimetype);
+app.post('/api/posts', auth, upload.fields([{ name: 'image', maxCount: 1 }, { name: 'thumb', maxCount: 1 }]), async (req, res) => {
+  const file = req.files?.image?.[0];
+  const thumbFile = req.files?.thumb?.[0];
+  if (!file) return res.status(400).json({ error: 'Media is required.' });
+  const isVideo = VIDEO_MIME.test(file.mimetype);
   let imagePath, thumbPath = '', mediaType = 'image';
   if (isVideo) {
-    imagePath = saveVideo(req.file.buffer, req.file.mimetype);
+    imagePath = saveVideo(file.buffer, file.mimetype);
     mediaType = 'video';
+    // client-supplied frame grab -> proper thumbnail for feeds
+    if (thumbFile) {
+      try {
+        const t = await saveImage(thumbFile.buffer, { maxDim: 640, quality: 75 });
+        thumbPath = t.path;
+      } catch {}
+    }
   } else {
     try {
-      const saved = await saveImage(req.file.buffer, { thumb: true });
+      const saved = await saveImage(file.buffer, { thumb: true });
       imagePath = saved.path; thumbPath = saved.thumbPath;
     } catch {
       return res.status(400).json({ error: 'Could not process that image.' });

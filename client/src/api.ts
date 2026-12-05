@@ -68,10 +68,11 @@ export const api = {
   me: () => req<{ user: User | null }>('/api/me'),
   feed: (scope: 'own' | 'other' | 'all', before = 0, limit = 30) =>
     req<{ posts: Post[]; scope: string }>(`/api/feed?scope=${scope}&limit=${limit}${before ? `&before=${before}` : ''}`),
-  createPost: (image: Blob, fields: Record<string, string>, filename = 'photo.jpg') => {
+  createPost: (image: Blob, fields: Record<string, string>, filename = 'photo.jpg', thumb?: Blob) => {
     const fd = new FormData();
     fd.append('image', image, filename);
     for (const k in fields) fd.append(k, fields[k]);
+    if (thumb) fd.append('thumb', thumb, 'thumb.jpg');
     return req<{ post: Post }>('/api/posts', { method: 'POST', body: fd });
   },
   deletePost: (id: number) => req<{ ok: boolean }>(`/api/posts/${id}`, { method: 'DELETE' }),

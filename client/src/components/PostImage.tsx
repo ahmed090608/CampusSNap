@@ -7,6 +7,14 @@ export default function PostImage({ post, className, thumb, controls }: Props) {
   const o = post.overlayStyle || {};
 
   if (post.mediaType === 'video') {
+    if (thumb && post.thumbnailUrl) {
+      return (
+        <div className={`pimg ${className || ''}`}
+          style={{ backgroundImage: `url(${post.thumbnailUrl})` }}>
+          <span className="play-badge">▶</span>
+        </div>
+      );
+    }
     return (
       <video
         className={`pimg ${className || ''}`}

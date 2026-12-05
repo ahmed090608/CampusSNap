@@ -279,6 +279,10 @@ input[type=range] { accent-color: var(--accent); }
 .pimg.post-img { position: relative; aspect-ratio: 4/5; width: 100%; border-radius: var(--radius); }
 .ptext { position: absolute; transform: translate(-50%, -50%); font-weight: 800;
   text-shadow: 0 2px 8px rgba(0,0,0,.8); white-space: nowrap; pointer-events: none; }
+.play-badge { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 54px; height: 54px; border-radius: 50%; background: rgba(0,0,0,.5); backdrop-filter: blur(6px);
+  border: 1.5px solid rgba(255,255,255,.5); color: #fff; font-size: 20px; padding-left: 4px;
+  display: flex; align-items: center; justify-content: center; pointer-events: none; }
 
 /* ---------- post options menu ---------- */
 .post-img-wrap { position: relative; }
