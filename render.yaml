@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: unimoment
+    name: campussnap
     runtime: node
     plan: free
     buildCommand: cd client && npm ci && npm run build && cd ../server && npm ci --omit=dev
