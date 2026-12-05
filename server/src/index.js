@@ -8,6 +8,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { client, all, get, run, initDb, UPLOAD_DIR } from './db.js';
+import { storeMedia, deleteMedia, usingCloud } from './media.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(__dirname, '..', '..', 'client', 'dist');
@@ -82,11 +83,17 @@ async function postWelcomeToUniversity(uniId) {
     const again = await get(`SELECT id FROM posts WHERE author_id = ? AND university_id = ?
       AND expires_at > datetime('now') LIMIT 1`, author.id, uniId);
     if (again) return;
-    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const img = path.join(UPLOAD_DIR, `welcome-${stamp}.jpg`);
-    const th = path.join(UPLOAD_DIR, `welcome-${stamp}-t.jpg`);
-    fs.copyFileSync(assets.img, img);
-    fs.copyFileSync(assets.th, th);
+    let img, th;
+    if (usingCloud) {
+      const m = await storeMedia(fs.readFileSync(assets.img), 'image/jpeg', { thumb: true });
+      img = m.path; th = m.thumbPath;
+    } else {
+      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      img = path.join(UPLOAD_DIR, `welcome-${stamp}.jpg`);
+      th = path.join(UPLOAD_DIR, `welcome-${stamp}-t.jpg`);
+      fs.copyFileSync(assets.img, img);
+      fs.copyFileSync(assets.th, th);
+    }
     const expires = new Date(Date.now() + WELCOME_TTL_HOURS * 3600 * 1000)
       .toISOString().slice(0, 19).replace('T', ' ');
     await run(`INSERT INTO posts (author_id, university_id, image_path, thumbnail_path, caption, filter, expires_at)
@@ -125,8 +132,8 @@ async function postRow(r, meId) {
   const likedByMe = meId ? !!(await get('SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?', r.id, meId)) : false;
   return {
     id: r.id,
-    imageUrl: `/uploads/${path.basename(r.image_path)}`,
-    thumbnailUrl: r.thumbnail_path ? `/uploads/${path.basename(r.thumbnail_path)}` : null,
+    imageUrl: mediaUrl(r.image_path),
+    thumbnailUrl: r.thumbnail_path ? mediaUrl(r.thumbnail_path) : null,
     mediaType: r.media_type || 'image',
     likeCount, likedByMe,
     caption: r.caption,
@@ -237,9 +244,8 @@ app.get('/api/university-search', async (req, res) => {
   res.json({ results: scored.slice(0, 10) });
 });
 
-// ---------- image pipeline: buffer -> resized JPEG (+ thumbnail for posts) ----------
+// ---------- media pipeline: buffer -> Cloudinary URLs (prod) or local files (dev) ----------
 const VIDEO_MIME = /^video\/(mp4|webm|quicktime|x-m4v)/;
-const VIDEO_EXT = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov', 'video/x-m4v': '.mp4' };
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -251,65 +257,31 @@ const upload = multer({
   },
 });
 
-async function saveImage(buffer, { maxDim = 1600, quality = 82, thumb = false } = {}) {
-  const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
-  const fullPath = path.join(UPLOAD_DIR, name);
-  const img = sharp(buffer).rotate().resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true });
-  await img.jpeg({ quality, mozjpeg: true }).toFile(fullPath);
-  let thumbPath = '';
-  if (thumb) {
-    const tName = name.replace('.jpg', '-t.jpg');
-    thumbPath = path.join(UPLOAD_DIR, tName);
-    await sharp(buffer).rotate().resize({ width: 640, height: 640, fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 72, mozjpeg: true }).toFile(thumbPath);
-  }
-  return { path: fullPath, thumbPath };
-}
+const mediaUrl = (p) => (p && p.startsWith('http') ? p : `/uploads/${path.basename(p || '')}`);
 
 async function expireOldPosts() {
   const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const olds = await all('SELECT id, image_path, thumbnail_path FROM posts WHERE expires_at <= ?', now);
   for (const p of olds) {
-    for (const f of [p.image_path, p.thumbnail_path]) {
-      if (f) { try { fs.unlinkSync(f); } catch {} }
-    }
+    await deleteMedia(p.image_path);
+    await deleteMedia(p.thumbnail_path);
     await run('DELETE FROM posts WHERE id = ?', p.id);
   }
   return olds.length;
 }
 
-function saveVideo(buffer, mimetype) {
-  const ext = VIDEO_EXT[mimetype] || '.mp4';
-  const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
-  const p = path.join(UPLOAD_DIR, name);
-  fs.writeFileSync(p, buffer);
-  return p;
-}
-
 app.post('/api/posts', auth, upload.fields([{ name: 'image', maxCount: 1 }, { name: 'thumb', maxCount: 1 }]), async (req, res) => {
   const file = req.files?.image?.[0];
-  const thumbFile = req.files?.thumb?.[0];
   if (!file) return res.status(400).json({ error: 'Media is required.' });
   const isVideo = VIDEO_MIME.test(file.mimetype);
-  let imagePath, thumbPath = '', mediaType = 'image';
-  if (isVideo) {
-    imagePath = saveVideo(file.buffer, file.mimetype);
-    mediaType = 'video';
-    // client-supplied frame grab -> proper thumbnail for feeds
-    if (thumbFile) {
-      try {
-        const t = await saveImage(thumbFile.buffer, { maxDim: 640, quality: 75 });
-        thumbPath = t.path;
-      } catch {}
-    }
-  } else {
-    try {
-      const saved = await saveImage(file.buffer, { thumb: true });
-      imagePath = saved.path; thumbPath = saved.thumbPath;
-    } catch {
-      return res.status(400).json({ error: 'Could not process that image.' });
-    }
+  let stored;
+  try {
+    // thumb:true — photos get a resized thumb; videos get a Cloudinary frame grab (prod) or none (dev)
+    stored = await storeMedia(file.buffer, file.mimetype, { thumb: true });
+  } catch {
+    return res.status(400).json({ error: 'Could not process that media.' });
   }
+  const imagePath = stored.path, thumbPath = stored.thumbPath, mediaType = stored.mediaType;
   const caption = (req.body.caption || '').slice(0, 500);
   const filter = ['none', 'bw', 'warm', 'cool', 'vivid', 'fade'].includes(req.body.filter) ? req.body.filter : 'none';
   const textOverlay = isVideo ? '' : (req.body.textOverlay || '').slice(0, 200);
@@ -394,7 +366,8 @@ app.post('/api/posts/:id/report', auth, async (req, res) => {
   const count = (await get('SELECT COUNT(*) AS c FROM reports WHERE post_id = ?', post.id)).c;
   let removed = false;
   if (count >= REPORT_LIMIT) {
-    for (const f of [post.image_path, post.thumbnail_path]) { if (f) { try { fs.unlinkSync(f); } catch {} } }
+    await deleteMedia(post.image_path);
+    await deleteMedia(post.thumbnail_path);
     await run('DELETE FROM posts WHERE id = ?', post.id);
     const author = await get('SELECT display_name FROM users WHERE id = ?', post.author_id);
     await run(`INSERT INTO notifications (user_id, actor_id, type, text)
@@ -433,7 +406,8 @@ app.delete('/api/posts/:id', auth, async (req, res) => {
   if (!post) return res.status(404).json({ error: 'Post not found.' });
   if (post.author_id !== req.user.id && req.user.id !== 1)
     return res.status(403).json({ error: 'Not your post.' });
-  for (const f of [post.image_path, post.thumbnail_path]) { if (f) { try { fs.unlinkSync(f); } catch {} } }
+  await deleteMedia(post.image_path);
+  await deleteMedia(post.thumbnail_path);
   await run('DELETE FROM posts WHERE id = ?', post.id);
   res.json({ ok: true });
 });
@@ -523,12 +497,12 @@ app.delete('/api/me', auth, async (req, res) => {
   const uid = req.user.id;
   const uname = (await get('SELECT username FROM users WHERE id = ?', uid))?.username;
   if (uname === 'unimoment') return res.status(403).json({ error: 'The official account cannot be deleted.' });
-  const files = (await all('SELECT image_path, thumbnail_path FROM posts WHERE author_id = ?', uid))
+  const files = (await all('SELECT image_path, thumbnail_path, media_type FROM posts WHERE author_id = ?', uid))
     .flatMap(p => [p.image_path, p.thumbnail_path].filter(Boolean));
   const msgFiles = (await all('SELECT image_path FROM messages WHERE sender_id = ? AND image_path != \'\'', uid))
     .map(m => m.image_path);
   await run('DELETE FROM users WHERE id = ?', uid); // FK cascades the rest
-  for (const f of [...files, ...msgFiles]) { try { fs.unlinkSync(f); } catch {} }
+  for (const f of [...files, ...msgFiles]) await deleteMedia(f);
   res.json({ ok: true });
 });
 
@@ -603,7 +577,7 @@ app.get('/api/chats/:id/messages', auth, async (req, res) => {
     WHERE m.conversation_id = ? ORDER BY m.id ASC LIMIT 200`, req.params.id);
   res.json({ messages: rows.map(m => ({
     id: m.id, text: m.text, createdAt: m.created_at,
-    imageUrl: m.image_path ? `/uploads/${path.basename(m.image_path)}` : null,
+    imageUrl: m.image_path ? mediaUrl(m.image_path) : null,
     mine: m.sender_id === req.user.id,
     sender: { id: m.sender_id, username: m.username, displayName: m.display_name },
   })) });
@@ -617,9 +591,7 @@ app.post('/api/chats/:id/messages', auth, upload.single('image'), async (req, re
   let imagePath = '';
   if (req.file) {
     try {
-      imagePath = VIDEO_MIME.test(req.file.mimetype)
-        ? saveVideo(req.file.buffer, req.file.mimetype)
-        : (await saveImage(req.file.buffer, { maxDim: 1400, quality: 80 })).path;
+      imagePath = (await storeMedia(req.file.buffer, req.file.mimetype, { maxDim: 1400, quality: 80 })).path;
     } catch {
       return res.status(400).json({ error: 'Could not process that file.' });
     }
@@ -640,7 +612,7 @@ app.post('/api/chats/:id/messages', auth, upload.single('image'), async (req, re
     info.lastInsertRowid);
   res.status(201).json({ message: {
     id: m.id, text: m.text, createdAt: m.created_at, mine: true,
-    imageUrl: m.image_path ? `/uploads/${path.basename(m.image_path)}` : null,
+    imageUrl: m.image_path ? mediaUrl(m.image_path) : null,
     sender: { id: m.sender_id, username: m.username, displayName: m.display_name },
   } });
 });
@@ -688,7 +660,8 @@ async function ensureWelcomePosts() {
     const dupes = await all(`SELECT id, image_path, thumbnail_path FROM posts WHERE author_id = ? AND university_id = ?
       AND expires_at > datetime('now') ORDER BY id DESC`, author.id, u.id);
     for (const d of dupes.slice(1)) {
-      for (const f of [d.image_path, d.thumbnail_path]) { if (f) { try { fs.unlinkSync(f); } catch {} } }
+      await deleteMedia(d.image_path);
+      await deleteMedia(d.thumbnail_path);
       await run('DELETE FROM posts WHERE id = ?', d.id);
     }
     if (dupes.length === 0) await postWelcomeToUniversity(u.id);
