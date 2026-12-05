@@ -121,6 +121,7 @@ export default function AuthPage() {
           {error && <div className="error">{error}</div>}
           <button className="primary" disabled={busy || uniMissing}>{busy ? '...' : mode === 'login' ? 'Log in' : 'Create account'}</button>
         </form>
+        <p className="built-by">Built by <b>Ahmed</b></p>
       </div>
     </div>
   );

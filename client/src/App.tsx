@@ -11,6 +11,7 @@ import ChatPage from './pages/ChatPage';
 import SearchPage from './pages/SearchPage';
 import ProfilePage from './pages/ProfilePage';
 import NotificationsPage from './pages/NotificationsPage';
+import AboutPage from './pages/AboutPage';
 import BottomNav from './components/BottomNav';
 import Toaster from './components/Toast';
 
@@ -52,6 +53,7 @@ export default function App() {
             <Route path="/search" element={user ? <SearchPage /> : <Navigate to="/auth" />} />
             <Route path="/profile" element={user ? <ProfilePage /> : <Navigate to="/auth" />} />
             <Route path="/notifications" element={user ? <NotificationsPage /> : <Navigate to="/auth" />} />
+            <Route path="/about" element={user ? <AboutPage /> : <Navigate to="/auth" />} />
             <Route path="/user/:id" element={user ? <ProfilePage /> : <Navigate to="/auth" />} />
             <Route path="/camera" element={user ? <CameraPage /> : <Navigate to="/auth" />} />
             <Route path="/edit" element={user ? <EditorPage /> : <Navigate to="/auth" />} />

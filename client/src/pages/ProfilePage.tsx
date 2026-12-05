@@ -77,11 +77,14 @@ export default function ProfilePage() {
             <b>Account</b>
             <div className="muted small">Signed in as @{profile.username}</div>
           </div>
-          <button className="ghost danger-btn" onClick={() => {
+          <span className="row">
+            <button className="ghost small-btn" onClick={() => nav('/about')}>About</button>
+            <button className="ghost danger-btn" onClick={() => {
             localStorage.removeItem('cs_token');
             setUser(null);
             nav('/auth');
-          }}>Log out</button>
+            }}>Log out</button>
+          </span>
         </div>
       )}
 
