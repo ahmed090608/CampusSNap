@@ -131,8 +131,6 @@ export async function initDb() {
   ]) {
     try { await exec(sql); } catch {}
   }
-  await exec("UPDATE universities SET country = 'Pakistan' WHERE country = ''");
-
   // seed universities if empty
   const uniCount = (await get('SELECT COUNT(*) AS c FROM universities')).c;
   if (uniCount === 0) {
@@ -146,8 +144,10 @@ export async function initDb() {
       ['COMSATS Lahore', 'Lahore'],
       ['Aga Khan University', 'Karachi'],
     ];
-    for (const u of seed) await run('INSERT INTO universities (name, city) VALUES (?, ?)', ...u);
+    for (const u of seed) await run('INSERT INTO universities (name, city, country) VALUES (?, ?, ?)', u[0], u[1], 'Pakistan');
   }
+  // backfill country for legacy seed rows (they have a city; world-list unis don't)
+  await exec("UPDATE universities SET country = 'Pakistan' WHERE country = '' AND city != ''");
 
   // merge duplicate universities — same name created with different/blank country
   const groups = await all(`SELECT LOWER(name) AS n, MIN(id) AS keep, GROUP_CONCAT(id) AS ids
