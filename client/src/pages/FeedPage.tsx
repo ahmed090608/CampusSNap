@@ -75,7 +75,7 @@ export default function FeedPage() {
     <div className="page feed-page">
       <header className="subbar">
         <div>
-          <h2>CampusSnap</h2>
+          <h2>UniMoment</h2>
           <div className="muted small">{user?.displayName} · {user?.universityName}</div>
         </div>
         <div className="top-actions"><Bell /></div>

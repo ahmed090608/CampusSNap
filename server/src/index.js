@@ -11,7 +11,7 @@ import { db, UPLOAD_DIR } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(__dirname, '..', '..', 'client', 'dist');
-const JWT_SECRET = process.env.JWT_SECRET || 'campussnap-dev-secret-change-me';
+const JWT_SECRET = process.env.JWT_SECRET || 'unimoment-dev-secret-change-me';
 const PORT = process.env.PORT || 4000;
 const POST_TTL_HOURS = 24;
 
@@ -145,7 +145,7 @@ app.get('/api/university-search', (req, res) => {
     scored.push({ name, country: country || '' });
   };
 
-  // local universities already on CampusSnap (in use = own feed)
+  // local universities already on UniMoment (in use = own feed)
   for (const u of db.prepare('SELECT name, country FROM universities').all()) {
     const n = u.name.toLowerCase();
     if (n.includes(q)) add(u.name, u.country);
@@ -553,4 +553,4 @@ app.get('*', (req, res, next) => {
   res.sendFile(path.join(DIST, 'index.html'), err => { if (err) next(); });
 });
 
-app.listen(PORT, () => console.log(`CampusSnap on http://localhost:${PORT}`));
+app.listen(PORT, () => console.log(`UniMoment on http://localhost:${PORT}`));

@@ -1,5 +1,5 @@
-// CampusSnap service worker — app-shell caching for installability + offline shell.
-const CACHE = 'campussnap-v1';
+// UniMoment service worker — app-shell caching for installability + offline shell.
+const CACHE = 'unimoment-v1';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', e => {

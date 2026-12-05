@@ -66,8 +66,8 @@ export default function AuthPage() {
   return (
     <div className="auth-wrap">
       <div className="auth-card">
-        <h1>🎓 CampusSnap</h1>
-        <p className="muted tagline">See what's happening on your campus — posts vanish after 24h.</p>
+        <h1>🎓 UniMoment</h1>
+        <p className="muted tagline">See what's happening around you?</p>
         <div className="tabs">
           <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); setError(''); }}>Log in</button>
           <button type="button" className={mode === 'signup' ? 'active' : ''} onClick={() => { setMode('signup'); setError(''); }}>Sign up</button>

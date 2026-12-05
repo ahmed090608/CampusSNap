@@ -1,4 +1,4 @@
-# CampusSnap
+# UniMoment
 
 A campus photo app: sign up with your university, snap a photo, add filters/text, and it appears in your campus feed — posts vanish after 24 hours. Comment on posts, message classmates, get notified.
 

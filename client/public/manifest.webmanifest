@@ -1,6 +1,6 @@
 {
-  "name": "CampusSnap",
-  "short_name": "CampusSnap",
+  "name": "UniMoment",
+  "short_name": "UniMoment",
   "description": "See what's happening on your campus — posts vanish after 24 hours.",
   "start_url": "/",
   "display": "standalone",
