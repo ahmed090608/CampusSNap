@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import { createClient } from '@libsql/client';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -7,11 +7,23 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = path.join(__dirname, '..', 'data');
 fs.mkdirSync(dataDir, { recursive: true });
 
-export const db = new Database(path.join(dataDir, 'campus.db'));
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+// DATABASE_URL: file:<path> for local dev (default) or libsql://<db>.turso.io for Turso
+// TURSO_AUTH_TOKEN: required when using a remote libsql:// URL
+export const client = createClient({
+  url: process.env.DATABASE_URL || `file:${path.join(dataDir, 'campus.db')}`,
+  authToken: process.env.TURSO_AUTH_TOKEN || undefined,
+});
 
-db.exec(`
+const exec = (sql, args = []) => client.execute({ sql, args });
+
+export const all = async (sql, ...args) => (await exec(sql, args)).rows;
+export const get = async (sql, ...args) => (await exec(sql, args)).rows[0];
+export const run = async (sql, ...args) => {
+  const r = await exec(sql, args);
+  return { lastInsertRowid: Number(r.lastInsertRowid || 0), changes: Number(r.rowsAffected || 0) };
+};
+
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS universities (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE,
@@ -107,41 +119,45 @@ CREATE TABLE IF NOT EXISTS reports (
   UNIQUE(post_id, reporter_id)
 );
 CREATE INDEX IF NOT EXISTS idx_reports_post ON reports(post_id);
-`);
+`;
 
-// add columns for older DBs
-try { db.exec("ALTER TABLE posts ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'"); } catch {}
-try { db.exec("ALTER TABLE universities ADD COLUMN country TEXT DEFAULT ''"); } catch {}
-db.exec("UPDATE universities SET country = 'Pakistan' WHERE country = ''");
+export async function initDb() {
+  await client.executeMultiple(SCHEMA);
 
-// Seed universities if empty
-const uniCount = db.prepare('SELECT COUNT(*) AS c FROM universities').get().c;
-if (uniCount === 0) {
-  const insert = db.prepare('INSERT INTO universities (name, city) VALUES (?, ?)');
-  const seed = [
-    ['FAST NUCES Karachi', 'Karachi'],
-    ['NUST Islamabad', 'Islamabad'],
-    ['LUMS Lahore', 'Lahore'],
-    ['IBA Karachi', 'Karachi'],
-    ['UET Lahore', 'Lahore'],
-    ['Quaid-e-Azam University', 'Islamabad'],
-    ['COMSATS Lahore', 'Lahore'],
-    ['Aga Khan University', 'Karachi'],
-  ];
-  const tx = db.transaction(() => seed.forEach(u => insert.run(...u)));
-  tx();
-}
+  // add columns for older DBs
+  for (const sql of [
+    "ALTER TABLE posts ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'",
+    "ALTER TABLE universities ADD COLUMN country TEXT DEFAULT ''",
+  ]) {
+    try { await exec(sql); } catch {}
+  }
+  await exec("UPDATE universities SET country = 'Pakistan' WHERE country = ''");
 
-// merge duplicate universities — same name created with different/blank country
-{
-  const groups = db.prepare(`SELECT LOWER(name) AS n, MIN(id) AS keep, GROUP_CONCAT(id) AS ids
-    FROM universities GROUP BY LOWER(name) HAVING COUNT(*) > 1`).all();
+  // seed universities if empty
+  const uniCount = (await get('SELECT COUNT(*) AS c FROM universities')).c;
+  if (uniCount === 0) {
+    const seed = [
+      ['FAST NUCES Karachi', 'Karachi'],
+      ['NUST Islamabad', 'Islamabad'],
+      ['LUMS Lahore', 'Lahore'],
+      ['IBA Karachi', 'Karachi'],
+      ['UET Lahore', 'Lahore'],
+      ['Quaid-e-Azam University', 'Islamabad'],
+      ['COMSATS Lahore', 'Lahore'],
+      ['Aga Khan University', 'Karachi'],
+    ];
+    for (const u of seed) await run('INSERT INTO universities (name, city) VALUES (?, ?)', ...u);
+  }
+
+  // merge duplicate universities — same name created with different/blank country
+  const groups = await all(`SELECT LOWER(name) AS n, MIN(id) AS keep, GROUP_CONCAT(id) AS ids
+    FROM universities GROUP BY LOWER(name) HAVING COUNT(*) > 1`);
   for (const g of groups) {
     const dupes = g.ids.split(',').map(Number).filter(i => i !== g.keep);
     for (const d of dupes) {
-      db.prepare('UPDATE users SET university_id = ? WHERE university_id = ?').run(g.keep, d);
-      db.prepare('UPDATE posts SET university_id = ? WHERE university_id = ?').run(g.keep, d);
-      db.prepare('DELETE FROM universities WHERE id = ?').run(d);
+      await run('UPDATE users SET university_id = ? WHERE university_id = ?', g.keep, d);
+      await run('UPDATE posts SET university_id = ? WHERE university_id = ?', g.keep, d);
+      await run('DELETE FROM universities WHERE id = ?', d);
     }
   }
 }
