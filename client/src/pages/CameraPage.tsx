@@ -31,7 +31,6 @@ export default function CameraPage() {
       try {
         const s = await navigator.mediaDevices.getUserMedia(c);
         setStream(s);
-        setTimeout(() => attach(s), 0);
         return;
       } catch { /* try next */ }
     }
@@ -73,6 +72,9 @@ export default function CameraPage() {
       setError('Video recording not supported on this browser.');
     }
   }
+
+  // attach the stream AFTER React mounts the <video> element
+  useEffect(() => { if (stream) attach(stream); }, [stream, attach]);
 
   useEffect(() => () => { if (timerRef.current) clearInterval(timerRef.current); }, []);
 

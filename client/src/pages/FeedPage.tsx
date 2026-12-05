@@ -38,15 +38,20 @@ export default function FeedPage() {
   useEffect(() => { load(scope); }, [scope, load]);
 
   const loadMore = useCallback(async () => {
-    if (loadingMore.current || done) return;
+    if (loadingMore.current || done || posts.length === 0) return;
     loadingMore.current = true;
     try {
-      const r = await api.feed(scope, posts.length, PAGE);
-      setPosts(p => [...p, ...r.posts]);
+      const lastId = posts[posts.length - 1].id;
+      const r = await api.feed(scope, lastId, PAGE);
+      // dedupe safety — never show the same post twice
+      setPosts(p => {
+        const seen = new Set(p.map(x => x.id));
+        return [...p, ...r.posts.filter(x => !seen.has(x.id))];
+      });
       setDone(r.posts.length < PAGE);
     } catch { /* keep what we have */ }
     loadingMore.current = false;
-  }, [scope, posts.length, done]);
+  }, [scope, posts, done]);
 
   // infinite scroll sentinel
   const sentinel = useRef<HTMLDivElement>(null);
@@ -75,7 +80,7 @@ export default function FeedPage() {
     <div className="page feed-page">
       <header className="subbar">
         <div>
-          <h2>UniMoment</h2>
+          <h2 className="brand-row"><img src="/logo.png" alt="" className="brand-logo-sm" /> UniMoment</h2>
           <div className="muted small">{user?.displayName} · {user?.universityName}</div>
         </div>
         <div className="top-actions"><Bell /></div>

@@ -66,8 +66,8 @@ export const api = {
   login: (b: { username: string; password: string }) =>
     req<{ token: string; user: User }>('/api/auth/login', { method: 'POST', body: JSON.stringify(b) }),
   me: () => req<{ user: User | null }>('/api/me'),
-  feed: (scope: 'own' | 'other' | 'all', offset = 0, limit = 30) =>
-    req<{ posts: Post[]; scope: string }>(`/api/feed?scope=${scope}&limit=${limit}&offset=${offset}`),
+  feed: (scope: 'own' | 'other' | 'all', before = 0, limit = 30) =>
+    req<{ posts: Post[]; scope: string }>(`/api/feed?scope=${scope}&limit=${limit}${before ? `&before=${before}` : ''}`),
   createPost: (image: Blob, fields: Record<string, string>, filename = 'photo.jpg') => {
     const fd = new FormData();
     fd.append('image', image, filename);

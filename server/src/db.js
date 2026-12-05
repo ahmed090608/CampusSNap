@@ -132,5 +132,19 @@ if (uniCount === 0) {
   tx();
 }
 
+// merge duplicate universities — same name created with different/blank country
+{
+  const groups = db.prepare(`SELECT LOWER(name) AS n, MIN(id) AS keep, GROUP_CONCAT(id) AS ids
+    FROM universities GROUP BY LOWER(name) HAVING COUNT(*) > 1`).all();
+  for (const g of groups) {
+    const dupes = g.ids.split(',').map(Number).filter(i => i !== g.keep);
+    for (const d of dupes) {
+      db.prepare('UPDATE users SET university_id = ? WHERE university_id = ?').run(g.keep, d);
+      db.prepare('UPDATE posts SET university_id = ? WHERE university_id = ?').run(g.keep, d);
+      db.prepare('DELETE FROM universities WHERE id = ?').run(d);
+    }
+  }
+}
+
 export const UPLOAD_DIR = path.join(__dirname, '..', 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });

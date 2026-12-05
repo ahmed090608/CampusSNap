@@ -326,20 +326,26 @@ app.post('/api/posts', auth, upload.single('image'), async (req, res) => {
   res.status(201).json({ post: postRow(db.prepare(POST_SELECT + ' WHERE p.id = ?').get(info.lastInsertRowid), req.user.id) });
 });
 
-// GET /api/feed?scope=own|other|all
+// GET /api/feed?scope=own|other|all&before=<postId>
+// keyset pagination (id cursor) — immune to duplicates when new posts arrive mid-scroll
 app.get('/api/feed', auth, (req, res) => {
   expireOldPosts();
   const scope = req.query.scope || 'own';
   const me = db.prepare('SELECT university_id FROM users WHERE id = ?').get(req.user.id);
+  const before = parseInt(req.query.before) || 0;
+  const officialId = db.prepare("SELECT id FROM users WHERE username = 'unimoment'").get()?.id;
   let where = "WHERE p.expires_at > datetime('now')";
-  if (scope === 'own') where += ' AND p.university_id = ?';
-  else if (scope === 'other') where += ' AND p.university_id != ?';
-  const args = scope === 'all' ? [] : [me.university_id];
+  const args = [];
+  if (scope === 'own') { where += ' AND p.university_id = ?'; args.push(me.university_id); }
+  else if (scope === 'other') {
+    where += ' AND p.university_id != ?'; args.push(me.university_id);
+    if (officialId) { where += ' AND p.author_id != ?'; args.push(officialId); } // welcomes stay on home turf
+  } else if (officialId) { where += ' AND p.author_id != ?'; args.push(officialId); }
+  if (before) { where += ' AND p.id < ?'; args.push(before); }
   const limit = Math.min(parseInt(req.query.limit) || 50, 100);
-  const offset = parseInt(req.query.offset) || 0;
 
-  const rows = db.prepare(`${POST_SELECT} ${where} ORDER BY p.created_at DESC LIMIT ? OFFSET ?`)
-    .all(...args, limit, offset);
+  const rows = db.prepare(`${POST_SELECT} ${where} ORDER BY p.id DESC LIMIT ?`)
+    .all(...args, limit);
   res.json({ posts: rows.map(r => postRow(r, req.user.id)), scope });
 });
 

@@ -66,7 +66,10 @@ export default function AuthPage() {
   return (
     <div className="auth-wrap">
       <div className="auth-card">
-        <h1>🎓 UniMoment</h1>
+        <div className="brand">
+          <img src="/logo.png" alt="" className="brand-logo" />
+          <h1>UniMoment</h1>
+        </div>
         <p className="muted tagline">See what's happening around you?</p>
         <div className="tabs">
           <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); setError(''); }}>Log in</button>
