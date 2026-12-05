@@ -11,7 +11,10 @@ import { db, UPLOAD_DIR } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(__dirname, '..', '..', 'client', 'dist');
-const JWT_SECRET = process.env.JWT_SECRET || 'unimoment-dev-secret-change-me';
+const JWT_SECRET = process.env.JWT_SECRET
+  || (process.env.NODE_ENV === 'production'
+    ? (() => { throw new Error('JWT_SECRET env var is required in production'); })()
+    : 'unimoment-dev-secret-change-me');
 const PORT = process.env.PORT || 4000;
 const POST_TTL_HOURS = 24;
 
@@ -505,6 +508,20 @@ app.patch('/api/me', auth, (req, res) => {
   if (!displayName) return res.status(400).json({ error: 'Display name cannot be empty.' });
   db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(displayName, req.user.id);
   res.json({ ok: true, displayName });
+});
+
+// delete own account — cascades posts/comments/messages/notifications, removes files
+app.delete('/api/me', auth, (req, res) => {
+  const uid = req.user.id;
+  const uname = db.prepare('SELECT username FROM users WHERE id = ?').get(uid)?.username;
+  if (uname === 'unimoment') return res.status(403).json({ error: 'The official account cannot be deleted.' });
+  const files = db.prepare('SELECT image_path, thumbnail_path FROM posts WHERE author_id = ?').all(uid)
+    .flatMap(p => [p.image_path, p.thumbnail_path].filter(Boolean));
+  const msgFiles = db.prepare('SELECT image_path FROM messages WHERE sender_id = ? AND image_path != \'\'').all(uid)
+    .map(m => m.image_path);
+  db.prepare('DELETE FROM users WHERE id = ?').run(uid); // FK cascades the rest
+  for (const f of [...files, ...msgFiles]) { try { fs.unlinkSync(f); } catch {} }
+  res.json({ ok: true });
 });
 
 // ---------- chats (1:1, group-ready schema) ----------

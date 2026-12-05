@@ -254,6 +254,9 @@ input[type=range] { accent-color: var(--accent); }
 .account-card { display: flex; align-items: center; justify-content: space-between; gap: 12px;
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; margin-top: 8px; }
 .danger-btn { color: var(--danger) !important; border-color: rgba(251,113,133,.4) !important; }
+.delete-acct { width: 100%; margin-top: 8px; font-size: 13px; padding: 10px; border-radius: 12px;
+  background: transparent; border: 1px solid rgba(251,113,133,.35); color: var(--danger); cursor: pointer; }
+.delete-acct:hover { background: rgba(251,113,133,.08); }
 
 /* ---------- notifications ---------- */
 .bell { position: relative; background: var(--card); border: 1px solid var(--border); width: 44px; height: 44px;

@@ -89,6 +89,7 @@ export const api = {
   user: (id: number) => req<{ user: { id: number; username: string; displayName: string; universityId: number; universityName: string; universityCountry?: string } }>(`/api/users/${id}`),
   userPosts: (id: number) => req<{ posts: Post[] }>(`/api/users/${id}/posts`),
   updateMe: (displayName: string) => req<{ ok: boolean; displayName: string }>('/api/me', { method: 'PATCH', body: JSON.stringify({ displayName }) }),
+  deleteMe: () => req<{ ok: boolean }>('/api/me', { method: 'DELETE' }),
   chats: () => req<{ chats: ChatSummary[] }>('/api/chats'),
   openChat: (userId: number) => req<{ chat: ChatSummary }>('/api/chats', { method: 'POST', body: JSON.stringify({ userId }) }),
   messages: (chatId: number) => req<{ messages: Message[] }>(`/api/chats/${chatId}/messages`),

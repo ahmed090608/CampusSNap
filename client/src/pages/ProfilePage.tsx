@@ -71,7 +71,7 @@ export default function ProfilePage() {
         {isMe && !editing && <button className="ghost" onClick={() => setEditing(true)}>Edit name</button>}
       </div>
 
-      {isMe && (
+      {isMe && (<>
         <div className="account-card">
           <div>
             <b>Account</b>
@@ -79,14 +79,24 @@ export default function ProfilePage() {
           </div>
           <span className="row">
             <button className="ghost small-btn" onClick={() => nav('/about')}>About</button>
-            <button className="ghost danger-btn" onClick={() => {
+            <button className="ghost small-btn" onClick={() => {
             localStorage.removeItem('cs_token');
             setUser(null);
             nav('/auth');
             }}>Log out</button>
           </span>
         </div>
-      )}
+        <button className="ghost danger-btn delete-acct" onClick={async () => {
+          if (!window.confirm('Delete your account? This permanently removes your profile, posts, messages and likes. This cannot be undone.')) return;
+          try {
+            await api.deleteMe();
+            localStorage.removeItem('cs_token');
+            setUser(null);
+            nav('/auth');
+            toast('Account deleted.');
+          } catch (e: any) { toast(e.message); }
+        }}>Delete account</button>
+      </>)}
 
       <h3 className="section">Posts ({posts.length})</h3>
       {posts.length === 0 && <p className="muted">No posts yet — they vanish after 24h!</p>}
