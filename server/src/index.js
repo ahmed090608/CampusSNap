@@ -1,0 +1,440 @@
+import express from 'express';
+import cors from 'cors';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import multer from 'multer';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { db, UPLOAD_DIR } from './db.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DIST = path.join(__dirname, '..', '..', 'client', 'dist');
+const JWT_SECRET = process.env.JWT_SECRET || 'campussnap-dev-secret-change-me';
+const PORT = process.env.PORT || 4000;
+const POST_TTL_HOURS = 24;
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+app.use('/uploads', express.static(UPLOAD_DIR));
+app.use(express.static(DIST));
+
+// ---------- helpers ----------
+function auth(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token) return res.status(401).json({ error: 'Not signed in.' });
+  try {
+    req.user = jwt.verify(token, JWT_SECRET);
+    next();
+  } catch {
+    res.status(401).json({ error: 'Session expired. Sign in again.' });
+  }
+}
+
+function postRow(r) {
+  return {
+    id: r.id,
+    imageUrl: `/uploads/${path.basename(r.image_path)}`,
+    caption: r.caption,
+    filter: r.filter,
+    textOverlay: r.text_overlay,
+    overlayStyle: JSON.parse(r.overlay_style || '{}'),
+    createdAt: r.created_at,
+    expiresAt: r.expires_at,
+    author: { id: r.author_id, username: r.username, displayName: r.display_name },
+    university: { id: r.university_id, name: r.university_name },
+  };
+}
+
+const POST_SELECT = `
+  SELECT p.*, u.username, u.display_name, un.name AS university_name
+  FROM posts p
+  JOIN users u ON u.id = p.author_id
+  JOIN universities un ON un.id = p.university_id`;
+
+// ---------- auth ----------
+app.post('/api/auth/signup', (req, res) => {
+  const { username, displayName, password, universityId } = req.body || {};
+  if (!username || !displayName || !password) return res.status(400).json({ error: 'All fields are required.' });
+  if (username.length < 3 || password.length < 6) return res.status(400).json({ error: 'Username ≥3 chars, password ≥6 chars.' });
+  const uni = db.prepare('SELECT id FROM universities WHERE id = ?').get(universityId);
+  if (!uni) return res.status(400).json({ error: 'Pick your university.' });
+  const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+  if (exists) return res.status(409).json({ error: 'Username already taken.' });
+
+  const hash = bcrypt.hashSync(password, 10);
+  const info = db.prepare(
+    'INSERT INTO users (username, display_name, password_hash, university_id) VALUES (?, ?, ?, ?)'
+  ).run(username, displayName, hash, uni.id);
+
+  const user = { id: info.lastInsertRowid, username, displayName, universityId: uni.id };
+  res.status(201).json({ token: jwt.sign(user, JWT_SECRET, { expiresIn: '30d' }), user });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const { username, password } = req.body || {};
+  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+  if (!row || !bcrypt.compareSync(password || '', row.password_hash))
+    return res.status(401).json({ error: 'Wrong username or password.' });
+  const user = { id: row.id, username: row.username, displayName: row.display_name, universityId: row.university_id };
+  res.json({ token: jwt.sign(user, JWT_SECRET, { expiresIn: '30d' }), user });
+});
+
+app.get('/api/me', auth, (req, res) => {
+  const row = db.prepare(`
+    SELECT u.id, u.username, u.display_name, u.university_id, un.name AS university_name
+    FROM users u JOIN universities un ON un.id = u.university_id WHERE u.id = ?`).get(req.user.id);
+  res.json({ user: row ? {
+    id: row.id, username: row.username, displayName: row.display_name,
+    universityId: row.university_id, universityName: row.university_name,
+  } : null });
+});
+
+// ---------- universities ----------
+app.get('/api/universities', (req, res) => {
+  res.json(db.prepare('SELECT id, name, city FROM universities ORDER BY name').all());
+});
+
+// ---------- posts ----------
+const storage = multer.diskStorage({
+  destination: UPLOAD_DIR,
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
+    cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`);
+  },
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = /\.(jpg|jpeg|png|webp)$/i.test(file.originalname);
+    cb(ok ? null : new Error('Only JPG/PNG/WEBP images.'), ok);
+  },
+});
+
+function expireOldPosts() {
+  const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const olds = db.prepare('SELECT id, image_path FROM posts WHERE expires_at <= ?').all(now);
+  for (const p of olds) {
+    for (const f of [p.image_path]) {
+      try { fs.unlinkSync(f); } catch {}
+    }
+    db.prepare('DELETE FROM posts WHERE id = ?').run(p.id);
+  }
+  return olds.length;
+}
+
+app.post('/api/posts', auth, upload.single('image'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Image is required.' });
+  const caption = (req.body.caption || '').slice(0, 500);
+  const filter = ['none', 'bw', 'warm', 'cool', 'vivid', 'fade'].includes(req.body.filter) ? req.body.filter : 'none';
+  const textOverlay = (req.body.textOverlay || '').slice(0, 200);
+  let overlayStyle = {};
+  try { overlayStyle = JSON.parse(req.body.overlayStyle || '{}'); } catch {}
+
+  const expires = new Date(Date.now() + POST_TTL_HOURS * 3600 * 1000)
+    .toISOString().slice(0, 19).replace('T', ' ');
+
+  const me = db.prepare('SELECT university_id FROM users WHERE id = ?').get(req.user.id);
+  const info = db.prepare(`
+    INSERT INTO posts (author_id, university_id, image_path, caption, filter, text_overlay, overlay_style, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    req.user.id, me.university_id, req.file.path, caption, filter, textOverlay,
+    JSON.stringify(overlayStyle), expires);
+
+  // notify everyone else at the same university: "X posted on your campus"
+  const uniName = db.prepare('SELECT name FROM universities WHERE id = ?').get(me.university_id).name;
+  const poster = db.prepare('SELECT display_name FROM users WHERE id = ?').get(req.user.id);
+  const mates = db.prepare('SELECT id FROM users WHERE university_id = ? AND id != ?').all(me.university_id, req.user.id);
+  const ins = db.prepare(`INSERT INTO notifications (user_id, actor_id, type, text, post_id)
+    VALUES (?, ?, 'post', ?, ?)`);
+  for (const m of mates) {
+    ins.run(m.id, req.user.id, `${poster.display_name} posted at ${uniName}`, info.lastInsertRowid);
+  }
+
+  res.status(201).json({ post: postRow(db.prepare(POST_SELECT + ' WHERE p.id = ?').get(info.lastInsertRowid)) });
+});
+
+// GET /api/feed?scope=own|other|all
+app.get('/api/feed', auth, (req, res) => {
+  expireOldPosts();
+  const scope = req.query.scope || 'own';
+  const me = db.prepare('SELECT university_id FROM users WHERE id = ?').get(req.user.id);
+  let where = "WHERE p.expires_at > datetime('now')";
+  if (scope === 'own') where += ' AND p.university_id = ?';
+  else if (scope === 'other') where += ' AND p.university_id != ?';
+  const args = scope === 'all' ? [] : [me.university_id];
+  const limit = Math.min(parseInt(req.query.limit) || 50, 100);
+  const offset = parseInt(req.query.offset) || 0;
+
+  const rows = db.prepare(`${POST_SELECT} ${where} ORDER BY p.created_at DESC LIMIT ? OFFSET ?`)
+    .all(...args, limit, offset);
+  res.json({ posts: rows.map(postRow), scope });
+});
+
+// edit own post: caption, text overlay, filter
+app.patch('/api/posts/:id', auth, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ? AND expires_at > datetime(\'now\')').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found or expired.' });
+  if (post.author_id !== req.user.id) return res.status(403).json({ error: 'Only the author can edit this post.' });
+  const caption = req.body.caption !== undefined ? String(req.body.caption).slice(0, 500) : post.caption;
+  const textOverlay = req.body.textOverlay !== undefined ? String(req.body.textOverlay).slice(0, 200) : post.text_overlay;
+  const filter = ['none', 'bw', 'warm', 'cool', 'vivid', 'fade'].includes(req.body.filter) ? req.body.filter : post.filter;
+  let overlayStyle = post.overlay_style;
+  if (req.body.overlayStyle !== undefined) {
+    try { overlayStyle = JSON.stringify(JSON.parse(req.body.overlayStyle)); } catch {}
+  }
+  db.prepare('UPDATE posts SET caption = ?, text_overlay = ?, filter = ?, overlay_style = ? WHERE id = ?')
+    .run(caption, textOverlay, filter, overlayStyle, post.id);
+  res.json({ post: postRow(db.prepare(POST_SELECT + ' WHERE p.id = ?').get(post.id)) });
+});
+
+// report a post — 10 reports auto-removes it
+const REPORT_LIMIT = 10;
+app.post('/api/posts/:id/report', auth, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ? AND expires_at > datetime(\'now\')').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found or expired.' });
+  if (post.author_id === req.user.id) return res.status(400).json({ error: 'You cannot report your own post.' });
+  const reason = String(req.body.reason || '').slice(0, 200);
+  try {
+    db.prepare('INSERT INTO reports (post_id, reporter_id, reason) VALUES (?, ?, ?)')
+      .run(post.id, req.user.id, reason);
+  } catch {
+    return res.status(409).json({ error: 'You already reported this post.' });
+  }
+  const count = db.prepare('SELECT COUNT(*) AS c FROM reports WHERE post_id = ?').get(post.id).c;
+  let removed = false;
+  if (count >= REPORT_LIMIT) {
+    try { fs.unlinkSync(post.image_path); } catch {}
+    db.prepare('DELETE FROM posts WHERE id = ?').run(post.id);
+    const author = db.prepare('SELECT display_name FROM users WHERE id = ?').get(post.author_id);
+    db.prepare(`INSERT INTO notifications (user_id, actor_id, type, text)
+      VALUES (?, ?, 'moderation', ?)`).run(post.author_id, req.user.id,
+      `Your post was removed — it received too many reports (${count}).`);
+    removed = true;
+  }
+  res.json({ ok: true, reports: count, removed });
+});
+
+app.delete('/api/posts/:id', auth, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found.' });
+  if (post.author_id !== req.user.id && req.user.id !== 1)
+    return res.status(403).json({ error: 'Not your post.' });
+  try { fs.unlinkSync(post.image_path); } catch {}
+  db.prepare('DELETE FROM posts WHERE id = ?').run(post.id);
+  res.json({ ok: true });
+});
+
+// ---------- post detail + comments ----------
+function commentRow(r) {
+  return {
+    id: r.id, text: r.text, createdAt: r.created_at,
+    author: { id: r.author_id, username: r.username, displayName: r.display_name },
+  };
+}
+const COMMENT_SELECT = `
+  SELECT c.*, u.username, u.display_name FROM comments c
+  JOIN users u ON u.id = c.author_id`;
+
+app.get('/api/posts/:id', auth, (req, res) => {
+  const row = db.prepare(POST_SELECT + ' WHERE p.id = ? AND p.expires_at > datetime(\'now\')').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Post not found or expired.' });
+  res.json({ post: postRow(row) });
+});
+
+app.get('/api/posts/:id/comments', auth, (req, res) => {
+  const rows = db.prepare(COMMENT_SELECT + ' WHERE c.post_id = ? ORDER BY c.id ASC').all(req.params.id);
+  res.json({ comments: rows.map(commentRow) });
+});
+
+app.post('/api/posts/:id/comments', auth, (req, res) => {
+  const text = (req.body.text || '').trim().slice(0, 500);
+  if (!text) return res.status(400).json({ error: 'Comment cannot be empty.' });
+  const post = db.prepare("SELECT id FROM posts WHERE id = ? AND expires_at > datetime('now')").get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found or expired.' });
+  const info = db.prepare('INSERT INTO comments (post_id, author_id, text) VALUES (?, ?, ?)')
+    .run(post.id, req.user.id, text);
+  // notify the post author (not yourself)
+  const postAuthor = db.prepare('SELECT author_id FROM posts WHERE id = ?').get(post.id);
+  if (postAuthor && postAuthor.author_id !== req.user.id) {
+    const actor = db.prepare('SELECT display_name FROM users WHERE id = ?').get(req.user.id);
+    db.prepare(`INSERT INTO notifications (user_id, actor_id, type, text, post_id)
+      VALUES (?, ?, 'comment', ?, ?)`).run(postAuthor.author_id, req.user.id,
+      `${actor.display_name} replied to your post: “${text.slice(0, 60)}”`, post.id);
+  }
+  const row = db.prepare(COMMENT_SELECT + ' WHERE c.id = ?').get(info.lastInsertRowid);
+  res.status(201).json({ comment: commentRow(row) });
+});
+
+// ---------- user search + public profile ----------
+app.get('/api/search', auth, (req, res) => {
+  const q = `%${(req.query.q || '').toLowerCase()}%`;
+  const people = db.prepare(`
+    SELECT u.id, u.username, u.display_name, un.name AS university_name
+    FROM users u JOIN universities un ON un.id = u.university_id
+    WHERE lower(u.username) LIKE ? OR lower(u.display_name) LIKE ? LIMIT 20`)
+    .all(q, q);
+  const posts = db.prepare(POST_SELECT + `
+    WHERE p.expires_at > datetime('now')
+      AND (lower(u.username) LIKE ? OR lower(u.display_name) LIKE ? OR lower(p.caption) LIKE ?)
+    ORDER BY p.created_at DESC LIMIT 20`).all(q, q, q);
+  res.json({
+    people: people.map(p => ({ id: p.id, username: p.username, displayName: p.display_name, universityName: p.university_name })),
+    posts: posts.map(postRow),
+  });
+});
+
+app.get('/api/users/:id', auth, (req, res) => {
+  const row = db.prepare(`
+    SELECT u.id, u.username, u.display_name, u.university_id, un.name AS university_name
+    FROM users u JOIN universities un ON un.id = u.university_id WHERE u.id = ?`).get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'User not found.' });
+  res.json({ user: { id: row.id, username: row.username, displayName: row.display_name, universityId: row.university_id, universityName: row.university_name } });
+});
+
+app.get('/api/users/:id/posts', auth, (req, res) => {
+  const rows = db.prepare(POST_SELECT + `
+    WHERE p.author_id = ? AND p.expires_at > datetime('now')
+    ORDER BY p.created_at DESC LIMIT 50`).all(req.params.id);
+  res.json({ posts: rows.map(postRow) });
+});
+
+app.patch('/api/me', auth, (req, res) => {
+  const displayName = (req.body.displayName || '').trim().slice(0, 50);
+  if (!displayName) return res.status(400).json({ error: 'Display name cannot be empty.' });
+  db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(displayName, req.user.id);
+  res.json({ ok: true, displayName });
+});
+
+// ---------- chats (1:1, group-ready schema) ----------
+function convRow(c, meId) {
+  const members = db.prepare(`
+    SELECT u.id, u.username, u.display_name FROM conversation_members cm
+    JOIN users u ON u.id = cm.user_id
+    WHERE cm.conversation_id = ? AND cm.user_id != ?`).all(c.id, meId);
+  const last = db.prepare(`
+    SELECT m.text, m.sender_id, m.created_at FROM messages m
+    WHERE m.conversation_id = ? ORDER BY m.id DESC LIMIT 1`).get(c.id);
+  return {
+    id: c.id,
+    members,
+    other: members[0] || null,
+    lastMessage: last ? { text: last.text, fromMe: last.sender_id === meId, at: last.created_at } : null,
+    createdAt: c.created_at,
+  };
+}
+
+app.get('/api/chats', auth, (req, res) => {
+  const rows = db.prepare(`
+    SELECT c.* FROM conversations c
+    JOIN conversation_members cm ON cm.conversation_id = c.id
+    WHERE cm.user_id = ?
+    ORDER BY c.id DESC`).all(req.user.id);
+  // sort by latest message activity
+  const convs = rows.map(c => convRow(c, req.user.id));
+  convs.sort((a, b) => (b.lastMessage?.at || b.createdAt).localeCompare(a.lastMessage?.at || a.createdAt));
+  res.json({ chats: convs });
+});
+
+app.post('/api/chats', auth, (req, res) => {
+  const otherId = parseInt(req.body.userId);
+  if (!otherId || otherId === req.user.id) return res.status(400).json({ error: 'Pick another person.' });
+  const other = db.prepare('SELECT id FROM users WHERE id = ?').get(otherId);
+  if (!other) return res.status(404).json({ error: 'User not found.' });
+
+  // reuse existing 1:1 conversation if present
+  const existing = db.prepare(`
+    SELECT c.id FROM conversations c
+    WHERE c.id IN (SELECT conversation_id FROM conversation_members WHERE user_id = ?)
+      AND c.id IN (SELECT conversation_id FROM conversation_members WHERE user_id = ?)
+    LIMIT 1`).get(req.user.id, otherId);
+  let convId = existing?.id;
+  if (!convId) {
+    const tx = db.transaction(() => {
+      const c = db.prepare('INSERT INTO conversations DEFAULT VALUES').run();
+      db.prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)').run(c.lastInsertRowid, req.user.id);
+      db.prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)').run(c.lastInsertRowid, otherId);
+      return c.lastInsertRowid;
+    });
+    convId = tx();
+  }
+  const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(convId);
+  res.status(201).json({ chat: convRow(conv, req.user.id) });
+});
+
+app.get('/api/chats/:id/messages', auth, (req, res) => {
+  const member = db.prepare('SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
+    .get(req.params.id, req.user.id);
+  if (!member) return res.status(403).json({ error: 'Not your conversation.' });
+  const rows = db.prepare(`
+    SELECT m.*, u.username, u.display_name FROM messages m
+    JOIN users u ON u.id = m.sender_id
+    WHERE m.conversation_id = ? ORDER BY m.id ASC LIMIT 200`).all(req.params.id);
+  res.json({ messages: rows.map(m => ({
+    id: m.id, text: m.text, createdAt: m.created_at,
+    mine: m.sender_id === req.user.id,
+    sender: { id: m.sender_id, username: m.username, displayName: m.display_name },
+  })) });
+});
+
+app.post('/api/chats/:id/messages', auth, (req, res) => {
+  const member = db.prepare('SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
+    .get(req.params.id, req.user.id);
+  if (!member) return res.status(403).json({ error: 'Not your conversation.' });
+  const text = (req.body.text || '').trim().slice(0, 1000);
+  if (!text) return res.status(400).json({ error: 'Message cannot be empty.' });
+  const info = db.prepare('INSERT INTO messages (conversation_id, sender_id, text) VALUES (?, ?, ?)')
+    .run(req.params.id, req.user.id, text);
+  // notify every other member of the conversation
+  const others = db.prepare('SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ?')
+    .all(req.params.id, req.user.id);
+  const sender = db.prepare('SELECT display_name FROM users WHERE id = ?').get(req.user.id);
+  for (const o of others) {
+    db.prepare(`INSERT INTO notifications (user_id, actor_id, type, text, chat_id)
+      VALUES (?, ?, 'message', ?, ?)`).run(o.user_id, req.user.id,
+      `${sender.display_name}: ${text.slice(0, 60)}`, req.params.id);
+  }
+  const m = db.prepare(`SELECT m.*, u.username, u.display_name FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?`)
+    .get(info.lastInsertRowid);
+  res.status(201).json({ message: {
+    id: m.id, text: m.text, createdAt: m.created_at, mine: true,
+    sender: { id: m.sender_id, username: m.username, displayName: m.display_name },
+  } });
+});
+
+// ---------- notifications ----------
+app.get('/api/notifications', auth, (req, res) => {
+  const rows = db.prepare(`
+    SELECT n.*, u.display_name AS actor_name FROM notifications n
+    JOIN users u ON u.id = n.actor_id
+    WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 50`).all(req.user.id);
+  const unread = db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read = 0').get(req.user.id).c;
+  res.json({
+    unread,
+    notifications: rows.map(n => ({
+      id: n.id, type: n.type, text: n.text, read: !!n.read, createdAt: n.created_at,
+      actor: { id: n.actor_id, displayName: n.actor_name },
+      postId: n.post_id, chatId: n.chat_id,
+    })),
+  });
+});
+
+app.post('/api/notifications/read', auth, (req, res) => {
+  if (req.body.id) db.prepare('UPDATE notifications SET read = 1 WHERE id = ? AND user_id = ?').run(req.body.id, req.user.id);
+  else db.prepare('UPDATE notifications SET read = 1 WHERE user_id = ?').run(req.user.id);
+  res.json({ ok: true });
+});
+
+// periodic cleanup every 10 min
+setInterval(expireOldPosts, 10 * 60 * 1000);
+
+// serve the built React app (SPA fallback)
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api') || req.path.startsWith('/uploads')) return next();
+  res.sendFile(path.join(DIST, 'index.html'), err => { if (err) next(); });
+});
+
+app.listen(PORT, () => console.log(`CampusSnap on http://localhost:${PORT}`));

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.vite/
+*.local
+.DS_Store
+Thumbs.db
+
+# runtime data — recreated on boot, never commit
+server/data/
+server/uploads/
